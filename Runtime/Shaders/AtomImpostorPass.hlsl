@@ -1,0 +1,114 @@
+// Molecular Viewer — shared impostor core for opaque/transparent atom shaders.
+//
+// Each atom is a camera-facing view-space quad expanded from SV_VertexID;
+// the fragment stage ray-intersects the true sphere and outputs per-pixel
+// depth (SV_Depth) so spheres inter-occlude exactly and act as proper
+// occluders for SSAO (Depth source) and scene depth.
+
+#ifndef MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
+#define MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
+
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+
+StructuredBuffer<float4> _AtomPosRadius; // xyz = world position (scene units), w = radius
+StructuredBuffer<float4> _AtomColor;     // rgb = CPK/chain color, a = per-chain alpha
+
+float _SpecularStrength;
+float _RimStrength;
+
+// two triangles covering the unit square: (0,1,2) (2,1,3)
+static const float2 kCorners[6] =
+{
+    float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0),
+    float2(-1.0, 1.0), float2(1.0, -1.0), float2(1.0, 1.0)
+};
+
+struct Varyings
+{
+    float4 positionCS : SV_POSITION;
+    float3 posVS : TEXCOORD0;    // view-space position of this pixel on the quad
+    float3 centerVS : TEXCOORD1; // view-space atom center
+    float radius : TEXCOORD2;
+    float4 color : TEXCOORD3;
+};
+
+Varyings ImpostorVert(uint id : SV_VertexID)
+{
+    Varyings o;
+    uint atomIdx = id / 6u;
+    float4 atom = _AtomPosRadius[atomIdx];
+
+    float3 centerVS = mul(UNITY_MATRIX_V, float4(atom.xyz, 1.0)).xyz;
+    float3 posVS = centerVS + float3(kCorners[id % 6u] * (atom.w * 1.02), 0.0);
+
+    o.positionCS = mul(UNITY_MATRIX_P, float4(posVS, 1.0));
+    o.posVS = posVS;
+    o.centerVS = centerVS;
+    o.radius = atom.w;
+    o.color = _AtomColor[atomIdx];
+    return o;
+}
+
+// ray-sphere intersection in view space; discards non-hits.
+// outputs hit point, view-space normal, and device depth [0,1].
+void ImpostorHit(Varyings i, out float3 hitWS, out float3 nWS, out float depth)
+{
+    // view space: camera sits at the origin, ray dir = normalized view pos
+    float3 rayDir = normalize(i.posVS);
+    float3 oc = i.centerVS;
+
+    // |t * rayDir - center|^2 = r^2  ->  t^2 - 2 t b + c = 0
+    float b = dot(rayDir, oc);
+    float cc = dot(oc, oc) - i.radius * i.radius;
+    float disc = b * b - cc;
+    clip(disc); // quad pixel misses the sphere
+
+    float t = b - sqrt(disc);
+    clip(t); // sphere behind the camera
+
+    float3 hitVS = rayDir * t;
+    float3 nVS = normalize(hitVS - oc);
+
+    float4 hitCS = mul(UNITY_MATRIX_P, float4(hitVS, 1.0));
+    float ndc = hitCS.z / hitCS.w;
+    #if UNITY_REVERSED_Z
+        depth = ndc;                 // reversed-Z: near = 1, already [0,1]
+    #else
+        depth = ndc * 0.5 + 0.5;
+    #endif
+
+    hitWS = mul(UNITY_MATRIX_I_V, float4(hitVS, 1.0)).xyz;
+    nWS = normalize(mul((float3x3)UNITY_MATRIX_I_V, nVS));
+}
+
+float4 ImpostorShade(Varyings i)
+{
+    float3 hitWS, nWS; float depth;
+    ImpostorHit(i, hitWS, nWS, depth);
+
+    float3 viewWS = normalize(_WorldSpaceCameraPos - hitWS);
+    Light mainLight = GetMainLight();
+    float3 lightDir = normalize(mainLight.direction);
+    float3 lightColor = mainLight.color;
+
+    float diffuse = saturate(dot(nWS, lightDir)) * 0.75 + 0.25; // wrapped, keeps dark side readable
+    float3 halfDir = normalize(lightDir + viewWS);
+    float specular = pow(saturate(dot(nWS, halfDir)), 40.0) * _SpecularStrength;
+    float rim = pow(1.0 - saturate(dot(nWS, viewWS)), 2.5) * _RimStrength;
+
+    float3 lit = i.color.rgb * diffuse * lightColor
+               + specular * lightColor
+               + i.color.rgb * (rim + 0.18); // fixed ambient floor
+
+    return float4(lit, i.color.a);
+}
+
+float ImpostorDepthOnly(Varyings i)
+{
+    float3 hitWS, nWS; float depth;
+    ImpostorHit(i, hitWS, nWS, depth);
+    return depth;
+}
+
+#endif // MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED

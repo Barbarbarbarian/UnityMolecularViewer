@@ -1,0 +1,87 @@
+# Molecular Viewer (com.zbn.moleculeviewer)
+
+Real-time PDB molecular structure rendering for Unity (URP), built for large
+structures (tested with 38k-atom cryo-EM ATP synthase) with fully batched
+drawing: **1-3 draw calls for the whole molecule**.
+
+## Features
+
+- **Runtime PDB parsing** — legacy RCSB format (ATOM/HETATM/COMPND/HELIX/SHEET),
+  fixed-column parsing, altLoc/HOH/hydrogen filtering. 3 MB files parse in ~0.3 s
+  on a background thread.
+- **Spacefill** — van-der-Waals spheres as ray-cast impostors: one
+  `Graphics.RenderPrimitives` call for all atoms, mathematically perfect sphere
+  silhouettes at any zoom, per-pixel depth so spheres inter-occlude correctly
+  (and act as occluders for SSAO via the DepthOnly pass).
+- **Cartoon** — secondary-structure ribbons: Catmull-Rom spline through the CA
+  trace, helix ribbon / sheet arrow (C-terminal taper) / coil tube profiles
+  oriented by the carbonyl-O peptide-plane direction. One static mesh per chain,
+  stock URP Lit (shadows included).
+- **Molecular surface** — metaball-style fused surface (gaussian density field →
+  Surface Nets → component filter → Laplacian smoothing), **vertex colors from
+  the dominant atom** (CPK element or chain palette). Editor-time generation via
+  **Tools > Molecular Viewer > Generate Surface Asset** (async, cached as a Mesh
+  asset; 38k atoms ≈ 4 s at 1.0 Å cell). Rendered with `MolecularViewer/SurfaceLit`.
+- **Focus transparency** — per-chain alpha: chains named in the controller's
+  *Opaque Chains* stay solid, the rest fade — e.g. fade the ATP synthase shell
+  (alpha/beta) to reveal the γ rotor shaft. Atoms are split into opaque and
+  transparent buffer partitions: solid payload writes depth first, the faded
+  shell blends over it with correct occlusion and **no CPU sorting**.
+- **Ambient occlusion** — designed for URP's SSAO renderer feature (Source =
+  Depth; the impostors write per-pixel sphere depth through their DepthOnly
+  pass). An optional stylized baked neighbor-density AO (`Density AO` toggle)
+  darkens buried atoms without any post-processing.
+- **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
+  a buffer, no geometry rebuild.
+
+## Quick start
+
+1. Copy PDB files into `<project>/Assets/StreamingAssets/Pdb/`.
+2. Menu **Tools > Molecular Viewer > Build Viewer Scene** — creates
+   `Assets/Scenes/MoleculeViewer.unity` with a controller loading `6J5J.pdb`.
+3. **Tools > Molecular Viewer > Generate Surface Asset** — pick a PDB, get a
+   cached surface Mesh in `Assets/MoleculeSurfaces/`; assign it to the
+   controller's *Surface Mesh* and switch Render Mode to Surface.
+4. For AO, add the **SSAO Renderer Feature** (Source: Depth) to your URP
+   renderer; impostor atoms participate automatically.
+5. Focus transparency: set *Opaque Chains* (e.g. `G` for the ATP synthase rotor)
+   and *Shell Alpha* (e.g. 0.25).
+
+## Requirements & notes
+
+- Unity 2022.3, URP 14. The impostor shaders need `#pragma target 4.5`
+  (structured buffers) — no support for GLES2.
+- Atom impostors do **not** cast shadows (convention in molecular viewers);
+  cartoon meshes cast; the surface mesh neither casts nor receives (shadow acne
+  at atomic-scale bumps — AO carries the depth cueing).
+- For **builds**, add the Molecular Viewer shaders to *Project Settings >
+  Graphics > Always Included Shaders* (Shader.Find at runtime).
+- Cartoon uses polymer backbone (CA/O) only; ligand atoms (HETATM) appear in
+  spacefill mode and are hidden in cartoon/surface modes.
+- Element-CPK vertex colors on the molecular surface mottle at high atom density
+  (neighboring vertices alternate C/O/N) — chain colors read much cleaner; both
+  are supported at generation time.
+- Bond rendering (ball-and-stick) is planned; legacy PDB stores no polymer
+  connectivity, so it requires distance-based bond inference.
+
+## Public API sketch
+
+```csharp
+var pdb = await PdbLoader.LoadFromStreamingAssetsAsync("6J5J.pdb");
+var viewer = new MoleculeRenderer(transform, scale: 0.1f);
+viewer.Load(pdb);              // builds buffers + cartoon meshes
+viewer.Mode = MoleculeRenderer.RenderMode.Surface;
+viewer.SetSurfaceMesh(prebuiltMesh);
+viewer.SetChainFocus("G", shellAlpha: 0.25f);   // fade everything but chain G
+viewer.Coloring = MoleculeRenderer.ColorMode.Chain;
+viewer.DensityAO = true;
+// per frame: viewer.UpdateRender();
+```
+
+## Tests
+
+16 EditMode tests: parsing (fixed-column, secondary-structure mapping, element
+fallback, centering/scaling), cartoon mesh validity, chain alphas, baked AO,
+and surface building (mesh validity, finiteness, **winding consistency on a
+convex blob**, color smoothing).
+

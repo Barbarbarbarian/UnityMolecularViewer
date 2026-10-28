@@ -1,0 +1,21 @@
+{
+  "name": "com.zbn.moleculeviewer",
+  "version": "0.2.0",
+  "displayName": "Molecular Viewer",
+  "description": "Real-time PDB molecular structure rendering for Unity (URP). Parses RCSB PDB coordinate files at runtime and renders space-fill (van der Waals impostor spheres, 1 draw call) and cartoon (secondary-structure ribbon from CA spline + HELIX/SHEET records) representations with fully batched GPU instanced drawing.",
+  "unity": "2022.3",
+  "author": {
+    "name": "cyberMaestro"
+  },
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "14.0.12"
+  },
+  "keywords": [
+    "pdb",
+    "protein",
+    "molecule",
+    "visualization",
+    "gpu-instancing",
+    "impostor"
+  ]
+}
