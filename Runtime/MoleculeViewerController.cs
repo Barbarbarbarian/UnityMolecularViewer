@@ -38,6 +38,9 @@ namespace MolecularViewer
         public MoleculeRenderer Renderer { get; private set; }
         public bool IsLoading { get; private set; }
 
+        /// <summary>Subunit GameObject by chain id (for animation scripts), or null.</summary>
+        public GameObject GetSubunit(char chainId) => Renderer?.GetSubunit(chainId);
+
         string _lastOpaqueChains;
         float _lastShellAlpha = -1f;
 

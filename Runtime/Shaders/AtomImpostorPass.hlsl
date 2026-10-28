@@ -11,8 +11,12 @@
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
-StructuredBuffer<float4> _AtomPosRadius; // xyz = world position (scene units), w = radius
+StructuredBuffer<float4> _AtomPosRadius; // xyz = molecule-local position (scene units), w = radius
 StructuredBuffer<float4> _AtomColor;     // rgb = CPK/chain color, a = per-chain alpha
+
+// per-subunit transform: subunit GameObject local-to-world (composed with the
+// molecule root on the CPU) — rotating a subunit moves its atoms
+float4x4 _ObjectToWorld;
 
 float _SpecularStrength;
 float _RimStrength;
@@ -33,22 +37,25 @@ struct Varyings
     float4 color : TEXCOORD3;
 };
 
-Varyings ImpostorVert(uint id : SV_VertexID)
-{
-    Varyings o;
-    uint atomIdx = id / 6u;
-    float4 atom = _AtomPosRadius[atomIdx];
+            Varyings ImpostorVert(uint id : SV_VertexID)
+            {
+                Varyings o;
+                uint atomIdx = id / 6u;
+                float4 atom = _AtomPosRadius[atomIdx];
 
-    float3 centerVS = mul(UNITY_MATRIX_V, float4(atom.xyz, 1.0)).xyz;
-    float3 posVS = centerVS + float3(kCorners[id % 6u] * (atom.w * 1.02), 0.0);
+                // molecule-local -> world via the subunit transform (rotation/translation;
+                // the buffer stores molecule-local positions with radii in w)
+                float3 worldPos = mul(_ObjectToWorld, float4(atom.xyz, 1.0)).xyz;
+                float3 centerVS = mul(UNITY_MATRIX_V, float4(worldPos, 1.0)).xyz;
+                float3 posVS = centerVS + float3(kCorners[id % 6u] * (atom.w * 1.02), 0.0);
 
-    o.positionCS = mul(UNITY_MATRIX_P, float4(posVS, 1.0));
-    o.posVS = posVS;
-    o.centerVS = centerVS;
-    o.radius = atom.w;
-    o.color = _AtomColor[atomIdx];
-    return o;
-}
+                o.positionCS = mul(UNITY_MATRIX_P, float4(posVS, 1.0));
+                o.posVS = posVS;
+                o.centerVS = centerVS;
+                o.radius = atom.w;
+                o.color = _AtomColor[atomIdx];
+                return o;
+            }
 
 // ray-sphere intersection in view space; discards non-hits.
 // outputs hit point, view-space normal, and device depth [0,1].

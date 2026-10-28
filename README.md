@@ -33,6 +33,11 @@ drawing: **1-3 draw calls for the whole molecule**.
   darkens buried atoms without any post-processing.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
+- **Subunit GameObject hierarchy** — every chain becomes a named subunit node
+  (`alpha_A`, `gamma_G`, … from the COMPND records) owning its atom batch and
+  cartoon mesh: rotating/animating a subunit moves its atoms via a per-subunit
+  transform uniform. `SubunitSpin` (demo component) spins one subunit around an
+  axis — the ATP synthase rotor in three lines of inspector setup.
 
 ## Quick start
 
@@ -46,6 +51,27 @@ drawing: **1-3 draw calls for the whole molecule**.
    renderer; impostor atoms participate automatically.
 5. Focus transparency: set *Opaque Chains* (e.g. `G` for the ATP synthase rotor)
    and *Shell Alpha* (e.g. 0.25).
+6. Subunit animation: add **Subunit Spin (demo)** to the controller (chain `G`,
+   axis = molecule's long axis) — or drive `GetSubunit('G').transform` yourself.
+
+## Notes on the hierarchy
+
+```
+MoleculeViewer          ← controller (+ optional SubunitSpin)
+└─ Subunits
+   ├─ alpha_A           ← rotate/-animate this node
+   │  └─ Cartoon        ← per-chain ribbon mesh
+   ├─ beta_D …
+   └─ gamma_G
+└─ Surface              ← merged surface (static; per-subunit split is planned)
+```
+
+- Atom impostors read the subunit transform per frame (`_ObjectToWorld`
+  uniform) — rotation/translation supported; non-uniform subunit scaling is not.
+- Names come from the PDB COMPND records ("ATP SYNTHASE SUBUNIT ALPHA, …" →
+  `alpha_A`); chains without a COMPND name fall back to `chain_X`.
+- The molecular surface is a single fused mesh — it renders in Surface mode but
+  does not follow per-subunit animation yet.
 
 ## Requirements & notes
 

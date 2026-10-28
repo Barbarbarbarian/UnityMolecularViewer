@@ -1,6 +1,7 @@
-// Molecular Viewer — high-level renderer facade: owns the atom impostor draw,
-// the cartoon meshes and the optional pre-built surface mesh; exposes
-// representation / color mode / per-chain alpha switching.
+// Molecular Viewer — high-level renderer facade. Builds a per-subunit GameObject
+// hierarchy (named from COMPND, e.g. "alpha_A") that owns its atom batch and
+// cartoon mesh, so animated subunits (ATP synthase rotor, ...) move their atoms.
+// Exposes representation / color mode / per-chain alpha switching.
 
 using System;
 using System.Collections.Generic;
@@ -20,21 +21,36 @@ namespace MolecularViewer
         const string SurfaceTransparentShaderName = "MolecularViewer/SurfaceLitTransparent";
         const string LitShaderName = "Universal Render Pipeline/Lit";
 
+        class Subunit
+        {
+            public GameObject GameObject;
+            public int ChainIndex;
+            public char ChainId;
+            public AtomImpostorBatch Atoms;      // null when the chain has no atoms
+            public bool Transparent;             // chain alpha < 1
+            public Bounds LocalBounds;           // molecule-local, scene units
+            public List<int> AtomIndices;        // indices into PdbStructure.Atoms
+            public Vector4[] PosRadius;          // cached molecule-local atom data
+        }
+
         readonly Transform _root;
         readonly float _scale;
 
         PdbStructure _pdb;
-        AtomImpostorRenderer _atomsOpaque;
-        AtomImpostorRenderer _atomsTransparent;
-        Vector4[] _baseColors = Array.Empty<Vector4>(); // rgb + a=1, before chain-alpha/AO
-        float[] _atomAlpha = Array.Empty<float>();      // per-chain alpha per atom
-        readonly List<GameObject> _cartoonObjects = new List<GameObject>();
-        readonly List<(Material material, int chainIndex)> _cartoonMaterials = new List<(Material, int)>();
+        readonly List<Subunit> _subunits = new List<Subunit>();
+        readonly Dictionary<int, Subunit> _subunitByChainIndex = new Dictionary<int, Subunit>();
+        readonly List<(GameObject go, Material material, int chainIndex)> _cartoonParts =
+            new List<(GameObject, Material, int)>();
         GameObject _surfaceObject;
         readonly List<Material> _ownedMaterials = new List<Material>();
+        Material _impostorOpaque;
+        Material _impostorTransparent;
+        readonly List<(Subunit sub, Bounds bounds, float dist)> _transparentScratch = new List<(Subunit, Bounds, float)>();
 
         float[] _chainAlpha = Array.Empty<float>();
         float[] _bakedAO = Array.Empty<float>();
+        Vector4[] _baseColors = Array.Empty<Vector4>();
+
         bool _densityAO;
         float _surfaceAlpha = 1f;
         RenderMode _mode = RenderMode.Spacefill;
@@ -43,7 +59,7 @@ namespace MolecularViewer
         public bool IsLoaded { get; private set; }
         public PdbStructure Structure => _pdb;
         public Bounds WorldBounds { get; private set; }
-        public int ChainCount => _pdb?.Chains.Count ?? 0;
+        public int SubunitCount => _subunits.Count;
 
         public RenderMode Mode
         {
@@ -78,6 +94,15 @@ namespace MolecularViewer
             _scale = scale;
         }
 
+        /// <summary>Subunit GameObject by chain id (the hierarchy entry point for
+        /// animation scripts), or null.</summary>
+        public GameObject GetSubunit(char chainId)
+        {
+            foreach (var sub in _subunits)
+                if (sub.ChainId == chainId) return sub.GameObject;
+            return null;
+        }
+
         /// <summary>Build all render data. Replaces any previously loaded structure.</summary>
         public void Load(PdbStructure pdb)
         {
@@ -91,27 +116,100 @@ namespace MolecularViewer
             Array.Fill(_chainAlpha, 1f);
             _bakedAO = ComputeBakedAO(pdb);
 
-            _atomsOpaque = new AtomImpostorRenderer();
-            _atomsOpaque.SetMaterials(CreateMaterial(ImpostorShaderName), null);
-            _atomsTransparent = new AtomImpostorRenderer();
-            _atomsTransparent.SetMaterials(null, CreateMaterial(ImpostorTransparentShaderName));
-            _atomsTransparent.Transparent = true;
-
-            var posRadius = pdb.BuildPosRadius(_scale);
+            _impostorOpaque = CreateMaterial(ImpostorShaderName);
+            _impostorTransparent = CreateMaterial(ImpostorTransparentShaderName);
             _baseColors = _coloring == ColorMode.Element ? pdb.BuildElementColors() : pdb.BuildChainColors();
-            _atomAlpha = new float[pdb.Atoms.Count];
-            for (int i = 0; i < pdb.Atoms.Count; i++)
-                _atomAlpha[i] = 1f;
-            RebuildAtomPartitions(posRadius);
 
-            BuildCartoon();
+            BuildSubunits();
             IsLoaded = true;
             ApplyMode();
             ApplyColors();
         }
 
+        void BuildSubunits()
+        {
+            var subunitsRoot = new GameObject("Subunits");
+            subunitsRoot.transform.SetParent(_root, false);
+
+            var posRadius = _pdb.BuildPosRadius(_scale);
+
+            for (int chainIndex = 0; chainIndex < _pdb.Chains.Count; chainIndex++)
+            {
+                var chain = _pdb.Chains[chainIndex];
+
+                var atomIndices = new List<int>();
+                var subPos = new List<Vector4>();
+                var subCol = new List<Vector4>();
+                for (int i = 0; i < _pdb.Atoms.Count; i++)
+                {
+                    if (_pdb.Atoms[i].ChainIndex != chainIndex) continue;
+                    atomIndices.Add(i);
+                    subPos.Add(posRadius[i]);
+                    subCol.Add(_baseColors[i]);
+                }
+
+                var go = new GameObject(chain.DisplayName());
+                go.transform.SetParent(subunitsRoot.transform, false);
+
+                var sub = new Subunit
+                {
+                    GameObject = go,
+                    ChainIndex = chainIndex,
+                    ChainId = chain.Id,
+                    AtomIndices = atomIndices,
+                    PosRadius = subPos.ToArray(),
+                };
+                if (atomIndices.Count > 0)
+                {
+                    var colArray = subCol.ToArray();
+                    sub.LocalBounds = BuildLocalBounds(subPos);
+                    sub.Atoms = new AtomImpostorBatch();
+                    sub.Atoms.SetData(sub.PosRadius, colArray, sub.LocalBounds);
+                }
+                _subunits.Add(sub);
+                _subunitByChainIndex[chainIndex] = sub;
+
+                BuildCartoonForChain(chainIndex, chain, go);
+            }
+        }
+
+        static Bounds BuildLocalBounds(List<Vector4> posRadius)
+        {
+            var min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            var max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+            foreach (var p in posRadius)
+            {
+                min = Vector3.Min(min, new Vector3(p.x - p.w, p.y - p.w, p.z - p.w));
+                max = Vector3.Max(max, new Vector3(p.x + p.w, p.y + p.w, p.z + p.w));
+            }
+            if (posRadius.Count == 0) return new Bounds(Vector3.zero, Vector3.one * 0.001f);
+            return new Bounds((min + max) * 0.5f, max - min);
+        }
+
+        void BuildCartoonForChain(int chainIndex, PdbChain chain, GameObject subunitGo)
+        {
+            var litShader = Shader.Find(LitShaderName);
+            if (litShader == null)
+            {
+                Debug.LogError($"[MolecularViewer] Shader '{LitShaderName}' not found — is the URP package installed?");
+                return;
+            }
+            var mesh = CartoonMeshBuilder.BuildChain(_pdb, chain, _scale);
+            if (mesh == null) return;
+
+            var go = new GameObject("Cartoon");
+            go.transform.SetParent(subunitGo.transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = go.AddComponent<MeshRenderer>();
+            var material = new Material(litShader);
+            renderer.sharedMaterial = material;
+            _cartoonParts.Add((go, material, chainIndex));
+        }
+
         /// <summary>Attach a surface mesh generated by <see cref="MolecularSurfaceBuilder"/>
-        /// (vertex colors baked; recoloring requires regeneration).</summary>
+        /// (vertex colors baked). The surface is one merged mesh parented to the molecule
+        /// root — it does not follow per-subunit animation (by-subunit surface split is a
+        /// planned refinement).</summary>
         public void SetSurfaceMesh(Mesh mesh)
         {
             if (_surfaceObject != null)
@@ -200,114 +298,66 @@ namespace MolecularViewer
             return ao;
         }
 
-        /// <summary>Submit this frame's draws (call from LateUpdate). Opaque atoms
-        /// render in the geometry queue (depth-written, SSAO-visible); faded shell
-        /// atoms render later in the transparent queue and depth-test against the
-        /// solid payload — no CPU sorting needed.</summary>
+        /// <summary>Submit this frame's draws (call from LateUpdate). Opaque subunits
+        /// render first in the geometry queue (depth-written, SSAO-visible); faded
+        /// subunits render afterwards in the transparent queue, far-to-near, and
+        /// depth-test against the solid payload — no per-atom CPU sorting needed.</summary>
         public void UpdateRender()
         {
-            if (!IsLoaded) return;
-            if (_mode == RenderMode.Spacefill)
+            if (!IsLoaded || _mode != RenderMode.Spacefill) return;
+            var cam = Camera.main;
+            var rootL2W = _root.localToWorldMatrix;
+
+            foreach (var sub in _subunits)
             {
-                _atomsOpaque?.Render();
-                _atomsTransparent?.Render();
+                if (sub.Atoms == null || sub.Transparent) continue;
+                RenderSubunit(sub, _impostorOpaque, rootL2W);
+            }
+
+            _transparentScratch.Clear();
+            foreach (var sub in _subunits)
+            {
+                if (sub.Atoms == null || !sub.Transparent) continue;
+                var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
+                var worldBounds = TransformBounds(sub.LocalBounds, l2w);
+                float dist = cam != null
+                    ? (worldBounds.center - cam.transform.position).sqrMagnitude
+                    : worldBounds.center.sqrMagnitude;
+                _transparentScratch.Add((sub, worldBounds, dist));
+            }
+            _transparentScratch.Sort((x, y) => y.dist.CompareTo(x.dist)); // far first
+            foreach (var (sub, worldBounds, _) in _transparentScratch)
+            {
+                var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
+                sub.Atoms.Render(_impostorTransparent, l2w, worldBounds);
             }
         }
 
-        // ------------------------------------------------------------------ internals
-
-        /// <summary>Recompute per-atom colors (color mode + AO + chain alpha) and split
-        /// atoms into opaque/transparent buffer partitions.</summary>
-        void RebuildAtomPartitions(Vector4[] posRadius = null)
+        void RenderSubunit(Subunit sub, Material material, Matrix4x4 rootL2W)
         {
-            if (_pdb == null || _atomsOpaque == null) return;
-            if (posRadius == null) posRadius = _pdb.BuildPosRadius(_scale);
-            if (_baseColors.Length != _pdb.Atoms.Count)
-                _baseColors = _coloring == ColorMode.Element ? _pdb.BuildElementColors() : _pdb.BuildChainColors();
-
-            bool anyAlpha = false;
-            foreach (var a in _chainAlpha) if (a < 0.999f) { anyAlpha = true; break; }
-
-            var opaquePos = new List<Vector4>();
-            var opaqueCol = new List<Vector4>();
-            var transPos = new List<Vector4>();
-            var transCol = new List<Vector4>();
-
-            for (int i = 0; i < _pdb.Atoms.Count; i++)
-            {
-                int chain = _pdb.Atoms[i].ChainIndex;
-                float alpha = !anyAlpha || chain >= _chainAlpha.Length ? 1f : _chainAlpha[chain];
-                _atomAlpha[i] = alpha;
-                var c = _baseColors[i];
-                if (_densityAO)
-                {
-                    float occlusion = _bakedAO[i];
-                    c = new Vector4(c.x * (1f - occlusion), c.y * (1f - occlusion), c.z * (1f - occlusion), 1f);
-                }
-                if (alpha >= 0.999f)
-                {
-                    opaquePos.Add(posRadius[i]);
-                    opaqueCol.Add(new Vector4(c.x, c.y, c.z, 1f));
-                }
-                else
-                {
-                    transPos.Add(posRadius[i]);
-                    transCol.Add(new Vector4(c.x, c.y, c.z, alpha));
-                }
-            }
-
-            var bounds = WorldBounds;
-            _atomsOpaque.SetData(opaquePos.ToArray(), opaqueCol.ToArray(), bounds);
-            _atomsTransparent.SetData(transPos.ToArray(), transCol.ToArray(), bounds);
+            if (material == null || !sub.Atoms.HasData) return;
+            var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
+            var worldBounds = TransformBounds(sub.LocalBounds, l2w);
+            sub.Atoms.Render(material, l2w, worldBounds);
         }
 
-        void BuildCartoon()
+        static Bounds TransformBounds(Bounds b, Matrix4x4 m)
         {
-            var litShader = Shader.Find(LitShaderName);
-            if (litShader == null)
-            {
-                Debug.LogError($"[MolecularViewer] Shader '{LitShaderName}' not found — is the URP package installed?");
-                return;
-            }
-
-            var cartoonRoot = new GameObject("Cartoon");
-            cartoonRoot.transform.SetParent(_root, false);
-
-            for (int chainIndex = 0; chainIndex < _pdb.Chains.Count; chainIndex++)
-            {
-                var chain = _pdb.Chains[chainIndex];
-                var mesh = CartoonMeshBuilder.BuildChain(_pdb, chain, _scale);
-                if (mesh == null) continue;
-
-                var go = new GameObject($"Chain_{chain.Id}");
-                go.transform.SetParent(cartoonRoot.transform, false);
-                go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                var renderer = go.AddComponent<MeshRenderer>();
-                var material = new Material(litShader);
-                renderer.sharedMaterial = material;
-                _cartoonObjects.Add(go);
-                _cartoonMaterials.Add((material, chainIndex));
-            }
-        }
-
-        Material CreateMaterial(string shaderName)
-        {
-            var shader = Shader.Find(shaderName);
-            if (shader == null)
-            {
-                Debug.LogError($"[MolecularViewer] Shader '{shaderName}' not found. " +
-                               "For builds add the Molecular Viewer shaders to Always Included Shaders.");
-                return null;
-            }
-            var m = new Material(shader);
-            _ownedMaterials.Add(m);
-            return m;
+            var center = m.MultiplyPoint3x4(b.center);
+            var ax = m.MultiplyVector(new Vector3(b.extents.x, 0, 0));
+            var ay = m.MultiplyVector(new Vector3(0, b.extents.y, 0));
+            var az = m.MultiplyVector(new Vector3(0, 0, b.extents.z));
+            var extents = new Vector3(
+                Mathf.Abs(ax.x) + Mathf.Abs(ay.x) + Mathf.Abs(az.x),
+                Mathf.Abs(ax.y) + Mathf.Abs(ay.y) + Mathf.Abs(az.y),
+                Mathf.Abs(ax.z) + Mathf.Abs(ay.z) + Mathf.Abs(az.z));
+            return new Bounds(center, extents * 2f);
         }
 
         void ApplyMode()
         {
             bool cartoonOn = _mode == RenderMode.Cartoon;
-            foreach (var go in _cartoonObjects)
+            foreach (var (go, _, _) in _cartoonParts)
                 if (go != null) go.SetActive(cartoonOn);
             if (_surfaceObject != null) _surfaceObject.SetActive(_mode == RenderMode.Surface);
         }
@@ -315,14 +365,40 @@ namespace MolecularViewer
         void ApplyColors()
         {
             if (!IsLoaded || _pdb == null) return;
-            RebuildAtomPartitions();
+            if (_baseColors.Length != _pdb.Atoms.Count)
+                _baseColors = _coloring == ColorMode.Element ? _pdb.BuildElementColors() : _pdb.BuildChainColors();
+
+            bool anyAlpha = false;
+            foreach (var a in _chainAlpha) if (a < 0.999f) { anyAlpha = true; break; }
+
+            foreach (var sub in _subunits)
+            {
+                if (sub.Atoms == null) continue;
+                float alpha = anyAlpha && sub.ChainIndex < _chainAlpha.Length ? _chainAlpha[sub.ChainIndex] : 1f;
+                sub.Transparent = alpha < 0.999f;
+
+                var colors = new Vector4[sub.AtomIndices.Count];
+                for (int k = 0; k < sub.AtomIndices.Count; k++)
+                {
+                    int i = sub.AtomIndices[k];
+                    var c = _baseColors[i];
+                    if (_densityAO)
+                    {
+                        float occlusion = _bakedAO[i];
+                        c = new Vector4(c.x * (1f - occlusion), c.y * (1f - occlusion), c.z * (1f - occlusion), 1f);
+                    }
+                    colors[k] = new Vector4(c.x, c.y, c.z, alpha);
+                }
+                sub.Atoms.SetColors(colors);
+            }
             ApplyCartoonSurface();
         }
 
         void ApplyCartoonSurface()
         {
-            foreach (var (material, chainIndex) in _cartoonMaterials)
+            foreach (var (go, material, chainIndex) in _cartoonParts)
             {
+                if (go == null) continue;
                 float alpha = chainIndex < _chainAlpha.Length ? _chainAlpha[chainIndex] : 1f;
                 UrpMaterialUtil.ConfigureLitSurface(material, ChainPaletteColor(chainIndex), alpha);
             }
@@ -366,23 +442,39 @@ namespace MolecularViewer
             cam.farClipPlane = dist * 4f + radius * 4f;
         }
 
+        Material CreateMaterial(string shaderName)
+        {
+            var shader = Shader.Find(shaderName);
+            if (shader == null)
+            {
+                Debug.LogError($"[MolecularViewer] Shader '{shaderName}' not found. " +
+                               "For builds add the Molecular Viewer shaders to Always Included Shaders.");
+                return null;
+            }
+            var m = new Material(shader);
+            _ownedMaterials.Add(m);
+            return m;
+        }
+
+        static void DestroyObject(UnityEngine.Object obj)
+        {
+            if (obj == null) return;
+            if (Application.isPlaying) UnityEngine.Object.Destroy(obj);
+            else UnityEngine.Object.DestroyImmediate(obj); // edit-mode callers (tests, editor tooling)
+        }
+
         void Cleanup()
         {
-            _atomsOpaque?.Dispose();
-            _atomsOpaque = null;
-            _atomsTransparent?.Dispose();
-            _atomsTransparent = null;
-            foreach (var go in _cartoonObjects)
-                if (go != null) UnityEngine.Object.Destroy(go);
-            _cartoonObjects.Clear();
-            _cartoonMaterials.Clear();
-            if (_surfaceObject != null)
-            {
-                UnityEngine.Object.Destroy(_surfaceObject);
-                _surfaceObject = null;
-            }
+            foreach (var sub in _subunits) sub.Atoms?.Dispose();
+            _subunits.Clear();
+            _subunitByChainIndex.Clear();
+            foreach (var (go, _, _) in _cartoonParts)
+                DestroyObject(go);
+            _cartoonParts.Clear();
+            DestroyObject(_surfaceObject);
+            _surfaceObject = null;
             foreach (var m in _ownedMaterials)
-                if (m != null) UnityEngine.Object.Destroy(m);
+                DestroyObject(m);
             _ownedMaterials.Clear();
             IsLoaded = false;
             _pdb = null;

@@ -1,4 +1,4 @@
-// Molecular Viewer — procedural atom impostor renderer (1 draw call for all atoms).
+// Molecular Viewer — per-subunit procedural atom batch (one RenderPrimitives call).
 
 using System;
 using UnityEngine;
@@ -6,72 +6,57 @@ using UnityEngine.Rendering;
 
 namespace MolecularViewer
 {
-    /// <summary>Renders every atom as a ray-cast sphere impostor in a single
-    /// <see cref="Graphics.RenderPrimitives"/> call. Call <see cref="Render"/> once per
-    /// frame (LateUpdate). Materials are owned by the caller (opaque + transparent
-    /// variants of the same impostor core); buffers are bound on both at setup.</summary>
-    public class AtomImpostorRenderer : IDisposable
+    /// <summary>Atom buffers for one subunit, drawn in a single
+    /// <see cref="Graphics.RenderPrimitives"/> call. Positions are molecule-local;
+    /// the per-subunit transform is passed per draw (MaterialPropertyBlock) so
+    /// animated subunit GameObjects move their atoms. Buffers are owned by the
+    /// caller's material pair (opaque + transparent variants share this batch's
+    /// data through the property block).</summary>
+    public class AtomImpostorBatch : IDisposable
     {
         GraphicsBuffer _posRadius;
         GraphicsBuffer _colors;
-        Material _opaque;
-        Material _transparent;
         int _atomCount;
-        Bounds _worldBounds;
-        bool _useTransparent;
+        Bounds _localBounds;
+        readonly MaterialPropertyBlock _mpb = new MaterialPropertyBlock(); // reused per draw
 
-        public bool IsValid => _posRadius != null && (_opaque != null || _transparent != null);
+        public int AtomCount => _atomCount;
+        public bool HasData => _posRadius != null && _atomCount > 0;
 
-        /// <summary>Render with the transparent variant (Queue=Transparent, ZWrite Off).</summary>
-        public bool Transparent
-        {
-            get => _useTransparent;
-            set => _useTransparent = value;
-        }
-
-        public void SetMaterials(Material opaque, Material transparent)
-        {
-            _opaque = opaque;
-            _transparent = transparent;
-        }
-
-        /// <summary>Upload atom data. Positions/radii in scene units; bounds for frustum culling.</summary>
-        public void SetData(Vector4[] posRadius, Vector4[] colors, Bounds worldBounds)
+        /// <summary>Upload atom data (molecule-local positions/radii in scene units).</summary>
+        public void SetData(Vector4[] posRadius, Vector4[] colors, Bounds localBounds)
         {
             DisposeBuffers();
             _atomCount = posRadius.Length;
-            _worldBounds = worldBounds;
+            _localBounds = localBounds;
             if (_atomCount == 0) return;
 
             _posRadius = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _atomCount, 16);
             _posRadius.SetData(posRadius);
             _colors = new GraphicsBuffer(GraphicsBuffer.Target.Structured, _atomCount, 16);
             _colors.SetData(colors);
-            BindBuffers();
         }
 
-        /// <summary>Re-upload only the color buffer (recolor / alpha change without geometry rebuild).</summary>
+        /// <summary>Re-upload only the color buffer (recolor without geometry rebuild).</summary>
         public void SetColors(Vector4[] colors)
         {
             if (_colors == null || colors.Length != _atomCount) return;
             _colors.SetData(colors);
         }
 
-        void BindBuffers()
+        /// <summary>Submit one draw. <paramref name="material"/> selects the opaque or
+        /// transparent impostor variant; buffers and the subunit transform travel in
+        /// the property block.</summary>
+        public void Render(Material material, Matrix4x4 objectToWorld, Bounds worldBounds)
         {
-            _opaque?.SetBuffer("_AtomPosRadius", _posRadius);
-            _opaque?.SetBuffer("_AtomColor", _colors);
-            _transparent?.SetBuffer("_AtomPosRadius", _posRadius);
-            _transparent?.SetBuffer("_AtomColor", _colors);
-        }
-
-        public void Render()
-        {
-            if (!IsValid || _atomCount == 0) return;
-            var material = _useTransparent ? (_transparent ?? _opaque) : (_opaque ?? _transparent);
+            if (material == null || !HasData) return;
+            _mpb.SetBuffer("_AtomPosRadius", _posRadius);
+            _mpb.SetBuffer("_AtomColor", _colors);
+            _mpb.SetMatrix("_ObjectToWorld", objectToWorld);
             var rp = new RenderParams(material)
             {
-                worldBounds = _worldBounds,
+                worldBounds = worldBounds,
+                matProps = _mpb,
                 shadowCastingMode = ShadowCastingMode.Off,
                 receiveShadows = false
             };

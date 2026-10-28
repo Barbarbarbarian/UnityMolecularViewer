@@ -53,6 +53,25 @@ namespace MolecularViewer
         public string SubunitName;
         public List<PdbResidue> Residues = new List<PdbResidue>();
         public Dictionary<int, PdbResidue> BySeq = new Dictionary<int, PdbResidue>();
+
+        /// <summary>Short GameObject-friendly name from the COMPND molecule name:
+        /// "ATP SYNTHASE SUBUNIT ALPHA, MITOCHONDRIAL" → "alpha_A"; a chain without a
+        /// parsed name falls back to "chain_X" (blank ids become "x").</summary>
+        public string DisplayName()
+        {
+            string name = SubunitName ?? "";
+            int cut = name.IndexOf(',');
+            if (cut > 0) name = name.Substring(0, cut);
+            name = name.Trim().ToLowerInvariant();
+            const string synthasePrefix = "atp synthase ";
+            if (name.StartsWith(synthasePrefix, StringComparison.Ordinal)) name = name.Substring(synthasePrefix.Length);
+            const string subunitPrefix = "subunit ";
+            if (name.StartsWith(subunitPrefix, StringComparison.Ordinal)) name = name.Substring(subunitPrefix.Length);
+            name = name.Trim();
+            if (name.Length == 0) name = "chain";
+            var idChar = char.IsLetterOrDigit(Id) ? Id.ToString() : "x";
+            return name + "_" + idChar;
+        }
     }
 
     /// <summary>Parsed PDB file. Coordinates are kept in Å; render code applies
