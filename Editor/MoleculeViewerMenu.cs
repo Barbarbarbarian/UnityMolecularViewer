@@ -48,7 +48,7 @@ namespace MolecularViewer.EditorCode
         static void GenerateSurfaceAsset()
         {
             string pdbDir = Path.Combine(Application.streamingAssetsPath, "Pdb");
-            string pdbPath = EditorUtility.OpenFilePanel("Pick a PDB file", pdbDir, "pdb");
+            string pdbPath = EditorUtility.OpenFilePanel("Pick a structure file (PDB / mmCIF)", pdbDir, "pdb,cif");
             if (string.IsNullOrEmpty(pdbPath)) return;
             GenerateSurfaceAssetFrom(pdbPath);
         }

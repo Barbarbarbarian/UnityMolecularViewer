@@ -85,6 +85,47 @@ namespace MolecularViewer
         public Vector3 Center => Bounds.center;
 
         readonly Dictionary<char, PdbChain> _chainById = new Dictionary<char, PdbChain>();
+        float _minX = float.MaxValue, _minY = float.MaxValue, _minZ = float.MaxValue;
+        float _maxX = float.MinValue, _maxY = float.MinValue, _maxZ = float.MinValue;
+
+        /// <summary>Shared atom insertion for both the legacy-PDB and mmCIF parsers:
+        /// chain bookkeeping, element lookup, bounds accumulation, backbone indexing.</summary>
+        internal int InsertAtom(char chainId, string resName, int resSeq, string atomName, string elementSymbol,
+            Vector3 position, bool polymer)
+        {
+            var chain = GetOrAddChain(chainId);
+            byte chainIndex = (byte)Chains.IndexOf(chain);
+            var atom = new PdbAtom
+            {
+                ElementId = (byte)PdbElements.IdOf(elementSymbol),
+                Position = position,
+                ChainIndex = chainIndex,
+                Polymer = polymer
+            };
+            int atomIndex = Atoms.Count;
+            Atoms.Add(atom);
+
+            if (position.x < _minX) _minX = position.x; if (position.x > _maxX) _maxX = position.x;
+            if (position.y < _minY) _minY = position.y; if (position.y > _maxY) _maxY = position.y;
+            if (position.z < _minZ) _minZ = position.z; if (position.z > _maxZ) _maxZ = position.z;
+
+            if (polymer)
+            {
+                var residue = EnsureResidue(chain, resSeq, resName);
+                if (atomName == "CA") residue.CaAtom = atomIndex;
+                else if (atomName == "O") residue.OAtom = atomIndex;
+            }
+            return atomIndex;
+        }
+
+        internal void FinalizeBounds()
+        {
+            Bounds = Atoms.Count > 0
+                ? new Bounds(
+                    new Vector3((_minX + _maxX) * 0.5f, (_minY + _maxY) * 0.5f, (_minZ + _maxZ) * 0.5f),
+                    new Vector3(Mathf.Max(_maxX - _minX, 0.001f), Mathf.Max(_maxY - _minY, 0.001f), Mathf.Max(_maxZ - _minZ, 0.001f)))
+                : new Bounds(Vector3.zero, Vector3.one * 0.001f);
+        }
 
         public PdbChain GetOrAddChain(char id)
         {
@@ -147,9 +188,6 @@ namespace MolecularViewer
             var ssRanges = new List<(char chain, int from, int to, SecondaryStructure ss)>();
             var chainNames = new Dictionary<char, string>();
             var compnd = new CompndState();
-
-            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
-            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
             bool seenModel = false;
 
             using var reader = new System.IO.StringReader(content);
@@ -198,37 +236,10 @@ namespace MolecularViewer
                 float y = ParseFloat(Sub(line, 38, 8));
                 float z = ParseFloat(Sub(line, 46, 8));
 
-                var chain = pdb.GetOrAddChain(chainId);
-                byte chainIndex = (byte)pdb.Chains.IndexOf(chain);
-                int elementId = PdbElements.IdOf(elementSymbol);
-
-                var atom = new PdbAtom
-                {
-                    ElementId = (byte)elementId,
-                    Position = new Vector3(x, y, z),
-                    ChainIndex = chainIndex,
-                    Polymer = isAtom
-                };
-                int atomIndex = pdb.Atoms.Count;
-                pdb.Atoms.Add(atom);
-
-                if (x < minX) minX = x; if (x > maxX) maxX = x;
-                if (y < minY) minY = y; if (y > maxY) maxY = y;
-                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-
-                if (isAtom)
-                {
-                    var residue = EnsureResidue(chain, resSeq, resName);
-                    string atomName = Sub(line, 12, 4);
-                    if (atomName == "CA") residue.CaAtom = atomIndex;
-                    else if (atomName == "O") residue.OAtom = atomIndex;
-                }
+                pdb.InsertAtom(chainId, resName, resSeq, Sub(line, 12, 4), elementSymbol, new Vector3(x, y, z), isAtom);
             }
 
-            pdb.Bounds = pdb.Atoms.Count > 0
-                ? new Bounds(new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f),
-                             new Vector3(Mathf.Max(maxX - minX, 0.001f), Mathf.Max(maxY - minY, 0.001f), Mathf.Max(maxZ - minZ, 0.001f)))
-                : new Bounds(Vector3.zero, Vector3.one * 0.001f);
+            pdb.FinalizeBounds();
 
             foreach (var kv in chainNames)
                 if (pdb._chainById.TryGetValue(kv.Key, out var chain))
@@ -240,7 +251,7 @@ namespace MolecularViewer
             return pdb;
         }
 
-        static PdbResidue EnsureResidue(PdbChain chain, int seq, string name)
+        internal static PdbResidue EnsureResidue(PdbChain chain, int seq, string name)
         {
             if (!chain.BySeq.TryGetValue(seq, out var residue))
             {
@@ -251,7 +262,7 @@ namespace MolecularViewer
             return residue;
         }
 
-        static void ApplySecondaryStructure(PdbStructure pdb, List<(char chain, int from, int to, SecondaryStructure ss)> ranges)
+        internal static void ApplySecondaryStructure(PdbStructure pdb, List<(char chain, int from, int to, SecondaryStructure ss)> ranges)
         {
             foreach (var (chainId, from, to, ss) in ranges)
             {

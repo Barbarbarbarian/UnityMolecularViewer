@@ -6,9 +6,12 @@ drawing: **1-3 draw calls for the whole molecule**.
 
 ## Features
 
-- **Runtime PDB parsing** — legacy RCSB format (ATOM/HETATM/COMPND/HELIX/SHEET),
-  fixed-column parsing, altLoc/HOH/hydrogen filtering. 3 MB files parse in ~0.3 s
-  on a background thread.
+- **Runtime structure parsing** — legacy PDB **and PDBx-mmCIF** (the current
+  archive standard: atom_site loops, entity-based subunit names, struct_conf /
+  struct_sheet_range secondary structure, quoted + multiline values, first model
+  of multi-model files). Format auto-detected by extension or `data_` header.
+  3 MB files parse in ~0.3 s on a background thread. Verified against real files:
+  6J5J.cif parses identically to its legacy twin, and AlphaFold DB models load directly.
 - **Spacefill** — van-der-Waals spheres as ray-cast impostors: one
   `Graphics.RenderPrimitives` call for all atoms, mathematically perfect sphere
   silhouettes at any zoom, per-pixel depth so spheres inter-occlude correctly
@@ -77,6 +80,9 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
 
 - Unity 2022.3, URP 14. The impostor shaders need `#pragma target 4.5`
   (structured buffers) — no support for GLES2.
+- mmCIF notes: chain identity uses `auth_asym_id` (matches legacy PDB chains);
+  subunit names come from `_entity.pdbx_description` (loop **or** key-value form);
+  only the first `pdbx_PDB_model_num` of NMR ensembles is loaded.
 - Atom impostors do **not** cast shadows (convention in molecular viewers);
   cartoon meshes cast; the surface mesh neither casts nor receives (shadow acne
   at atomic-scale bumps — AO carries the depth cueing).
@@ -106,8 +112,10 @@ viewer.DensityAO = true;
 
 ## Tests
 
-16 EditMode tests: parsing (fixed-column, secondary-structure mapping, element
-fallback, centering/scaling), cartoon mesh validity, chain alphas, baked AO,
-and surface building (mesh validity, finiteness, **winding consistency on a
-convex blob**, color smoothing).
+25 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
+mapping, element fallback, centering/scaling), mmCIF parsing (synthetic,
+real 1CRN/AlphaFold fixtures, **6J5J.cif ↔ 6J5J.pdb cross-validation**,
+loader auto-detection), cartoon mesh validity, chain alphas, baked AO,
+subunit hierarchy, and surface building (mesh validity, finiteness,
+**winding consistency on a convex blob**, color smoothing).
 
