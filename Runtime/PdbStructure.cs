@@ -36,6 +36,8 @@ namespace MolecularViewer
         public Vector3 Position; // Å
         public byte ChainIndex;  // index into PdbStructure.Chains
         public bool Polymer;     // true = ATOM record, false = HETATM
+        public int Serial;       // 1-based atom serial in the source file — maps
+                                 // structure atoms onto trajectory-frame indices
     }
 
     public class PdbResidue
@@ -88,10 +90,15 @@ namespace MolecularViewer
         float _minX = float.MaxValue, _minY = float.MaxValue, _minZ = float.MaxValue;
         float _maxX = float.MinValue, _maxY = float.MinValue, _maxZ = float.MinValue;
 
+        /// <summary>Water residue names across conventions (RCSB HOH, GROMACS SOL/WAT,
+        /// AMBER TIP3).</summary>
+        internal static bool IsWater(string resName)
+            => resName == "HOH" || resName == "DOD" || resName == "WAT" || resName == "SOL" || resName == "TIP3";
+
         /// <summary>Shared atom insertion for both the legacy-PDB and mmCIF parsers:
         /// chain bookkeeping, element lookup, bounds accumulation, backbone indexing.</summary>
-        internal int InsertAtom(char chainId, string resName, int resSeq, string atomName, string elementSymbol,
-            Vector3 position, bool polymer)
+        internal int InsertAtom(char chainId, string resName, int resSeq, int serial, string atomName,
+            string elementSymbol, Vector3 position, bool polymer)
         {
             var chain = GetOrAddChain(chainId);
             byte chainIndex = (byte)Chains.IndexOf(chain);
@@ -100,7 +107,8 @@ namespace MolecularViewer
                 ElementId = (byte)PdbElements.IdOf(elementSymbol),
                 Position = position,
                 ChainIndex = chainIndex,
-                Polymer = polymer
+                Polymer = polymer,
+                Serial = serial
             };
             int atomIndex = Atoms.Count;
             Atoms.Add(atom);
@@ -215,7 +223,7 @@ namespace MolecularViewer
                 if (!isAtom && !isHet) continue;
 
                 string resName = Sub(line, 17, 3);
-                if (resName == "HOH" || resName == "DOD") continue; // waters
+                if (IsWater(resName)) continue;
                 char altLoc = line.Length > 16 ? line[16] : ' ';
                 if (altLoc != ' ' && altLoc != 'A') continue;       // keep first alternate location
 
@@ -231,12 +239,13 @@ namespace MolecularViewer
                 if (!keepHydrogens && elementSymbol.Equals("H", StringComparison.OrdinalIgnoreCase)) continue;
 
                 char chainId = line.Length > 21 ? line[21] : ' ';
+                int serial = ParseInt(Sub(line, 6, 5));
                 int resSeq = ParseInt(Sub(line, 22, 4));
                 float x = ParseFloat(Sub(line, 30, 8));
                 float y = ParseFloat(Sub(line, 38, 8));
                 float z = ParseFloat(Sub(line, 46, 8));
 
-                pdb.InsertAtom(chainId, resName, resSeq, Sub(line, 12, 4), elementSymbol, new Vector3(x, y, z), isAtom);
+                pdb.InsertAtom(chainId, resName, resSeq, serial, Sub(line, 12, 4), elementSymbol, new Vector3(x, y, z), isAtom);
             }
 
             pdb.FinalizeBounds();

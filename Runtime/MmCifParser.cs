@@ -211,7 +211,7 @@ namespace MolecularViewer
 
             bool isPolymer = Get(row, cols, "group_PDB") != "HETATM";
             string comp = Get(row, cols, "label_comp_id");
-            if (comp == "HOH" || comp == "DOD") return; // waters
+            if (comp != null && PdbStructure.IsWater(comp)) return;
 
             string alt = Get(row, cols, "label_alt_id"); // "." → null (no altloc)
             if (alt != null && alt != "A") return;
@@ -242,7 +242,8 @@ namespace MolecularViewer
                 if (isPolymer || !chainEntity.ContainsKey(chainId)) chainEntity[chainId] = entity;
             }
 
-            pdb.InsertAtom(chainId, comp, seq, atomName, element, new Vector3(x.Value, y.Value, z.Value), isPolymer);
+            int serial = ParseInt(Get(row, cols, "id"));
+            pdb.InsertAtom(chainId, comp, seq, serial, atomName, element, new Vector3(x.Value, y.Value, z.Value), isPolymer);
         }
 
         static void HandleConfRow(string[] row, Dictionary<string, int> cols,

@@ -36,6 +36,10 @@ drawing: **1-3 draw calls for the whole molecule**.
   darkens buried atoms without any post-processing.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
+- **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of
+  libxdrfile's decompression). Set *Trajectory File* on the controller: frames
+  advance at *Trajectory FPS*, atom positions re-upload per frame; solvent atoms
+  (HOH/SOL/WAT/TIP3) map out automatically via the topology's atom serials.
 - **Subunit GameObject hierarchy** — every chain becomes a named subunit node
   (`alpha_A`, `gamma_G`, … from the COMPND records) owning its atom batch and
   cartoon mesh: rotating/animating a subunit moves its atoms via a per-subunit
@@ -56,6 +60,10 @@ drawing: **1-3 draw calls for the whole molecule**.
    and *Shell Alpha* (e.g. 0.25).
 6. Subunit animation: add **Subunit Spin (demo)** to the controller (chain `G`,
    axis = molecule's long axis) — or drive `GetSubunit('G').transform` yourself.
+7. MD playback: drop a `.xtc` next to the structure, set *Trajectory File*.
+   Keep in mind: the topology must parse to the same atom ordering as the
+   trajectory (hydrogens are kept automatically); cartoon/surface geometry
+   stays at the loaded shape — only atom spheres follow the frames.
 
 ## Notes on the hierarchy
 
@@ -112,10 +120,12 @@ viewer.DensityAO = true;
 
 ## Tests
 
-25 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
+28 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
 mapping, element fallback, centering/scaling), mmCIF parsing (synthetic,
 real 1CRN/AlphaFold fixtures, **6J5J.cif ↔ 6J5J.pdb cross-validation**,
-loader auto-detection), cartoon mesh validity, chain alphas, baked AO,
-subunit hierarchy, and surface building (mesh validity, finiteness,
-**winding consistency on a convex blob**, color smoothing).
+loader auto-detection), **XTC trajectory decoding** (real cobrotoxin fixture:
+all frames decode, atoms move between frames, topology↔trajectory serial
+mapping), cartoon mesh validity, chain alphas, baked AO, subunit hierarchy,
+and surface building (mesh validity, finiteness, **winding consistency on a
+convex blob**, color smoothing).
 

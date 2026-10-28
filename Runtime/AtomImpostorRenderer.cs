@@ -44,6 +44,15 @@ namespace MolecularViewer
             _colors.SetData(colors);
         }
 
+        /// <summary>Replace positions (trajectory frame). Radii/colors stay; the local
+        /// bounds should track the new extent for frustum culling.</summary>
+        public void SetPositions(Vector4[] posRadius, Bounds localBounds)
+        {
+            if (_posRadius == null || posRadius.Length != _atomCount) return;
+            _posRadius.SetData(posRadius);
+            _localBounds = localBounds;
+        }
+
         /// <summary>Submit one draw. <paramref name="material"/> selects the opaque or
         /// transparent impostor variant; buffers and the subunit transform travel in
         /// the property block.</summary>

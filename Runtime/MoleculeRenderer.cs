@@ -173,7 +173,7 @@ namespace MolecularViewer
             }
         }
 
-        static Bounds BuildLocalBounds(List<Vector4> posRadius)
+        static Bounds BuildLocalBounds(IList<Vector4> posRadius)
         {
             var min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             var max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
@@ -258,6 +258,29 @@ namespace MolecularViewer
                     if (chains[i].Id == id[0]) alphas[i] = 1f;
             }
             return alphas;
+        }
+
+        /// <summary>Replace all atom positions from a trajectory frame. The incoming array
+        /// is indexed by the source file's atom serial (trajectory order, may include
+        /// waters the parser skipped); structure atoms map in via <see cref="PdbAtom.Serial"/>.
+        /// Per-subunit buffers re-upload; radii/colors unchanged; per-subunit transforms
+        /// still apply. Cartoon/surface geometry is not updated.</summary>
+        public void SetAtomPositions(Vector3[] positionsAngstrom)
+        {
+            if (!IsLoaded || _pdb == null) return;
+            foreach (var sub in _subunits)
+            {
+                if (sub.Atoms == null) continue;
+                for (int k = 0; k < sub.AtomIndices.Count; k++)
+                {
+                    var atom = _pdb.Atoms[sub.AtomIndices[k]];
+                    if (atom.Serial < 1 || atom.Serial > positionsAngstrom.Length) return; // mapping out of range
+                    var p = (positionsAngstrom[atom.Serial - 1] - _pdb.Center) * _scale;
+                    sub.PosRadius[k] = new Vector4(p.x, p.y, p.z, sub.PosRadius[k].w);
+                }
+                sub.LocalBounds = BuildLocalBounds(sub.PosRadius);
+                sub.Atoms.SetPositions(sub.PosRadius, sub.LocalBounds);
+            }
         }
 
         /// <summary>Stylized AO from neighbor density: atoms buried inside the structure darken.
