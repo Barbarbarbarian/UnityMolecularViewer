@@ -43,40 +43,81 @@ namespace MolecularViewer.Tests
         }
     }
 
-    public class BakedAOTests
+    public class SasaAccessibilityTests
     {
         [Test]
-        public void IsolatedAtomHasNoOcclusion()
+        public void IsolatedAtomIsFullyAccessible()
         {
             var pdb = PdbStructureTests.ParseText(
                 PdbStructureTests.AtomLine("ATOM  ", 1, " CA ", "GLY", 'A', 1, new Vector3(0f, 0f, 0f), " C"));
-            var ao = MoleculeRenderer.ComputeBakedAO(pdb);
-            Assert.AreEqual(1, ao.Length);
-            Assert.AreEqual(0f, ao[0], 1e-5f);
+            var access = MoleculeRenderer.ComputeAccessibility(pdb);
+            Assert.AreEqual(1, access.Length);
+            Assert.AreEqual(1f, access[0], 1e-5f);
         }
 
         [Test]
-        public void BuriedAtomDarkensMoreThanExposedOne()
+        public void ShellWrappedCenterIsBuried()
         {
             var sb = new System.Text.StringBuilder();
             int serial = 1;
-            // cluster of atoms packed around the origin
+            // 26-atom spherical shell (golden-spiral directions, 3.0 Å radius, C) around a
+            // center atom: the shell's vdW spheres cover every probe-center direction, so
+            // the wrapped atom reads fully buried. (A cubic lattice does NOT work here —
+            // its body diagonals leave probe-wide channels.)
+            const int shell = 26;
+            const float goldenAngle = 2.39996323f;
+            for (int k = 0; k < shell; k++)
+            {
+                float z = 1f - (2f * k + 1f) / shell;
+                float r = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
+                float phi = goldenAngle * k;
+                var dir = new Vector3(r * Mathf.Cos(phi), r * Mathf.Sin(phi), z);
+                sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial++, " CA ", "GLY", 'A', serial,
+                    dir * 3.0f, " C"));
+            }
+            sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial++, " CA ", "GLY", 'A', serial,
+                new Vector3(0f, 0f, 0f), " C")); // index 26 = wrapped center
+            sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial, " CA ", "GLY", 'B', 1,
+                new Vector3(500f, 0f, 0f), " C")); // a lone atom far away
+
+            var pdb = PdbStructureTests.ParseText(sb.ToString());
+
+            var access = MoleculeRenderer.ComputeAccessibility(pdb);
+
+            Assert.AreEqual(0f, access[26], 0.02f);                  // probe cannot get through the shell
+            Assert.AreEqual(1f, access[access.Length - 1], 1e-5f);   // lone atom fully exposed
+        }
+
+        [Test]
+        public void PackedLatticeCenterIsBuried()
+        {
+            // regression: occluders must be probe-EXPANDED spheres — with bare vdW spheres
+            // a densely packed 3×3×3 lattice (3.4 Å = C–C contact distance) still "leaks"
+            // ~25% accessibility at its center, which real SASA contradicts
+            var sb = new System.Text.StringBuilder();
+            int serial = 1;
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
                     for (int z = -1; z <= 1; z++)
                         sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial++, " CA ", "GLY", 'A', serial,
-                            new Vector3(x * 3f, y * 3f, z * 3f), " C"));
-            // a lone atom far away
-            sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial, " CA ", "GLY", 'B', 1,
-                new Vector3(500f, 0f, 0f), " C"));
-
+                            new Vector3(x * 3.4f, y * 3.4f, z * 3.4f), " C"));
             var pdb = PdbStructureTests.ParseText(sb.ToString());
-            var ao = MoleculeRenderer.ComputeBakedAO(pdb);
+            var access = MoleculeRenderer.ComputeAccessibility(pdb);
+            Assert.AreEqual(0f, access[13], 0.02f); // (0,0,0): face caps of 57° cover the full sphere
+        }
 
-            float centerOcclusion = ao[13]; // the (0,0,0) atom has 26 neighbors within 6 Å
-            float loneOcclusion = ao[ao.Length - 1];
-            Assert.AreEqual(0f, loneOcclusion, 1e-5f);
-            Assert.Greater(centerOcclusion, 0.3f);
+        [Test]
+        public void BondedPairIsNotSwaddled()
+        {
+            // regression: occlusion must test the probe CENTER (surface point pushed out by
+            // the probe) against bare vdW spheres — testing the surface point against
+            // probe-expanded spheres reads every covalent bond (~1.5 Å) as full burial
+            var pdb = PdbStructureTests.ParseText(
+                PdbStructureTests.AtomLine("ATOM  ", 1, " N  ", "GLY", 'A', 1, new Vector3(0f, 0f, 0f), " N") + "\n"
+                + PdbStructureTests.AtomLine("ATOM  ", 2, " CA ", "GLY", 'A', 2, new Vector3(1.46f, 0f, 0f), " C") + "\n");
+            var access = MoleculeRenderer.ComputeAccessibility(pdb);
+            Assert.Greater(access[0], 0.3f);
+            Assert.Greater(access[1], 0.3f);
         }
     }
 

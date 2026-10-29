@@ -61,14 +61,13 @@ namespace MolecularViewer
         public float ssaoRadius = 0.35f;
         [Tooltip("URP SSAO darkening strength")]
         [Range(0f, 4f)] public float ssaoIntensity = 0.5f;
-        [Tooltip("Stylized baked neighbor-density AO. The recommended AO source is URP SSAO (above).")]
-        public bool densityAO = false;
-        [Tooltip("Baked AO: neighbor search radius (Å)")]
-        public float densityAORadius = 6f;
-        [Tooltip("Baked AO: neighbor count that reaches full darkening (surface atoms ~10-15, buried 40+)")]
-        public float densityAOFullCount = 30f;
-        [Tooltip("Baked AO: how strongly buried atoms darken")]
-        [Range(0f, 1f)] public float densityAOStrength = 0.35f;
+        [Tooltip("SASA burial AO (Shrake-Rupley): darkens atoms a water probe cannot reach. "
+                 + "Handles pockets/channels and transfers across molecules — URP SSAO handles crevice shading.")]
+        public bool sasaAO = false;
+        [Tooltip("SASA: water probe radius (Å). 1.4 ≈ water, the standard")]
+        public float sasaProbeRadius = 1.4f;
+        [Tooltip("SASA: how strongly fully-buried atoms darken (recolors instantly, no rebake)")]
+        [Range(0f, 1f)] public float sasaStrength = 0.35f;
 
         [Tooltip("Per-subunit display overrides (chain id → mode/alpha). Populated from " +
                  "the SubunitDisplay components on the generated subunit nodes; persisted here.")]
@@ -93,7 +92,7 @@ namespace MolecularViewer
         string _lastOpaqueChains;
         float _lastShellAlpha = -1f;
         float _lastSsaoRadius = -1f, _lastSsaoIntensity = -1f;
-        float _lastDensityAORadius = -1f, _lastDensityAOFullCount = -1f, _lastDensityAOStrength = -1f;
+        float _lastSasaProbe = -1f;
 
         void OnDisable()
         {
@@ -302,26 +301,13 @@ namespace MolecularViewer
             }
         }
 
-        /// <summary>Push the two AO parameter sets (URP SSAO, baked density AO) into the
+        /// <summary>Push the two AO parameter sets (URP SSAO, baked SASA) into the
         /// renderer; both recompute lazily on change, tracked separately from the
         /// per-subunit override hash.</summary>
         void SyncAOSettings(MoleculeRenderer r, bool force)
         {
             SanitizeAOInputs(); // covers scripted assigns — OnValidate only sees Inspector edits
-            if (r.DensityAO != densityAO) r.DensityAO = densityAO;
-            if (force ||
-                !Mathf.Approximately(_lastDensityAORadius, densityAORadius) ||
-                !Mathf.Approximately(_lastDensityAOFullCount, densityAOFullCount) ||
-                !Mathf.Approximately(_lastDensityAOStrength, densityAOStrength))
-            {
-                r.SetDensityAOParams(densityAORadius, densityAOFullCount, densityAOStrength);
-                _lastDensityAORadius = densityAORadius;
-                _lastDensityAOFullCount = densityAOFullCount;
-                _lastDensityAOStrength = densityAOStrength;
-            }
-            if (force ||
-                !Mathf.Approximately(_lastSsaoRadius, ssaoRadius) ||
-                !Mathf.Approximately(_lastSsaoIntensity, ssaoIntensity))
+            if (force || _lastSsaoRadius != ssaoRadius || !Mathf.Approximately(_lastSsaoIntensity, ssaoIntensity))
             {
 #if UNITY_EDITOR
                 SsaoSettingsApplier.Apply(ssaoRadius, ssaoIntensity); // writes the URP renderer assets
@@ -329,19 +315,25 @@ namespace MolecularViewer
                 _lastSsaoRadius = ssaoRadius;
                 _lastSsaoIntensity = ssaoIntensity;
             }
+            if (r.SasaAO != sasaAO) r.SasaAO = sasaAO;
+            if (!Mathf.Approximately(r.SasaStrength, sasaStrength)) r.SasaStrength = sasaStrength; // recolor only
+            if (force || !Mathf.Approximately(_lastSasaProbe, sasaProbeRadius))
+            {
+                r.SetSasaProbeRadius(sasaProbeRadius); // rebakes (sync for small structures, async for large)
+                _lastSasaProbe = sasaProbeRadius;
+            }
         }
 
         /// <summary>Clamp AO inputs to legal ranges in place — radii have no [Range]
         /// (sane maxima depend on molecule size), so typed/scripted garbage must
         /// not reach the AO math: negative/zero radii break the SSAO shader and
-        /// the baked AO spatial hash.</summary>
+        /// the accessibility spatial hash.</summary>
         void SanitizeAOInputs()
         {
             ssaoRadius = Mathf.Clamp(ssaoRadius, 0.01f, 100f);
             ssaoIntensity = Mathf.Clamp(ssaoIntensity, 0f, 4f);
-            densityAORadius = Mathf.Clamp(densityAORadius, 1f, 1000f);
-            densityAOFullCount = Mathf.Clamp(densityAOFullCount, 1f, 10000f);
-            densityAOStrength = Mathf.Clamp01(densityAOStrength);
+            sasaProbeRadius = Mathf.Clamp(sasaProbeRadius, 0f, 5f);
+            sasaStrength = Mathf.Clamp01(sasaStrength);
         }
 
         void OnValidate()

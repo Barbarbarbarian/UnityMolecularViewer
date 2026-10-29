@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -68,13 +69,14 @@ namespace MolecularViewer
         readonly List<(Subunit sub, Bounds bounds, float dist)> _transparentScratch = new List<(Subunit, Bounds, float)>();
 
         float[] _chainAlpha = Array.Empty<float>();
-        float[] _bakedAO = Array.Empty<float>();
+        float[] _accessibility = Array.Empty<float>(); // per-atom Shrake-Rupley solvent access [0,1]
         Vector4[] _baseColors = Array.Empty<Vector4>();
 
-        bool _densityAO;
-        float _densityAORadius = 6f;
-        float _densityAOFullCount = 30f;
-        float _densityAOStrength = 0.35f;
+        bool _sasaAO;
+        float _sasaProbe = 1.4f;
+        float _sasaStrength = 0.35f;
+        Task<(int generation, float[] access)> _sasaTask;
+        int _sasaBakeGeneration;
         float _surfaceAlpha = 1f;
         RenderMode _mode = RenderMode.Spacefill;
         ColorMode _coloring = ColorMode.Element;
@@ -97,34 +99,31 @@ namespace MolecularViewer
             set { _coloring = value; ApplyColors(); }
         }
 
-        /// <summary>Stylized baked ambient occlusion (neighbor-density darkening). The
-        /// recommended AO source is URP SSAO; this is a cheap alternative.</summary>
-        public bool DensityAO
+        /// <summary>SASA burial AO: darken atoms a water probe cannot reach (Shrake-Rupley).
+        /// The physically-defined counterpart to URP SSAO, which handles crevice shading.</summary>
+        public bool SasaAO
         {
-            get => _densityAO;
-            set { _densityAO = value; ApplyColors(); }
+            get => _sasaAO;
+            set { _sasaAO = value; ApplyColors(); }
         }
 
-        /// <summary>Tune the baked AO: neighbor search radius (Å), the neighbor count
-        /// that reaches full darkening, and the darkening ceiling. Recomputes the
-        /// per-atom occlusion and recolors; only visible once <see cref="DensityAO"/> is on.</summary>
-        public void SetDensityAOParams(float radius, float fullCount, float strength)
+        /// <summary>How strongly fully-buried atoms (solvent access 0) darken. Recolors only —
+        /// accessibility is strength-independent, so the slider never triggers a rebake.</summary>
+        public float SasaStrength
         {
-            radius = Mathf.Max(1f, radius); // also the spatial-hash cell size — must stay > 0
-            fullCount = Mathf.Max(1f, fullCount);
-            strength = Mathf.Clamp01(strength);
-            if (Mathf.Approximately(radius, _densityAORadius) &&
-                Mathf.Approximately(fullCount, _densityAOFullCount) &&
-                Mathf.Approximately(strength, _densityAOStrength))
-                return;
-            _densityAORadius = radius;
-            _densityAOFullCount = fullCount;
-            _densityAOStrength = strength;
-            if (_pdb != null)
-            {
-                _bakedAO = ComputeBakedAO(_pdb, radius, fullCount, strength);
-                ApplyColors();
-            }
+            get => _sasaStrength;
+            set { _sasaStrength = Mathf.Clamp01(value); ApplyColors(); }
+        }
+
+        /// <summary>Water probe radius (Å) for the accessibility bake. 1.4 ≈ water, the
+        /// standard. Changing it rebakes — synchronously for small structures, on a worker
+        /// thread for large ones (results swap in a few frames later, latest request wins).</summary>
+        public void SetSasaProbeRadius(float probe)
+        {
+            probe = Mathf.Clamp(probe, 0f, 5f);
+            if (Mathf.Approximately(probe, _sasaProbe)) return;
+            _sasaProbe = probe;
+            RebakeAccessibility();
         }
 
         /// <summary>Alpha for the surface mesh (< 1 switches to the transparent variant).</summary>
@@ -166,7 +165,7 @@ namespace MolecularViewer
 
             _chainAlpha = new float[pdb.Chains.Count];
             Array.Fill(_chainAlpha, 1f);
-            _bakedAO = ComputeBakedAO(pdb, _densityAORadius, _densityAOFullCount, _densityAOStrength);
+            RebakeAccessibility();
 
             _impostorOpaque = CreateMaterial(ImpostorShaderName);
             _impostorTransparent = CreateMaterial(ImpostorTransparentShaderName);
@@ -354,30 +353,73 @@ namespace MolecularViewer
             }
         }
 
-        /// <summary>Stylized AO from neighbor density: atoms buried inside the structure darken.
-        /// fullCount is the neighbor count that reaches full occlusion — surface atoms sit
-        /// around 10-15 within the default radius, buried atoms 40+, so the threshold must
-        /// sit between them or the whole model darkens uniformly. Returns per-atom
-        /// occlusion in [0, strength].</summary>
-        public static float[] ComputeBakedAO(PdbStructure pdb, float radius = 6f, float fullCount = 30f, float strength = 0.35f)
+        /// <summary>Shrake-Rupley solvent accessibility, per atom in [0,1] — the fraction of
+        /// sphere directions on which a probe sphere (default 1.4 Å ≈ water) rolling over
+        /// the atom stays clash-free: the probe center sits at c_i + (r_i + probe)·d and
+        /// direction d is occluded when that center comes within r_j + probe of any neighbor
+        /// c_j (the probe sphere overlaps neighbor j). Points on the EXTENDED sphere against
+        /// EXPANDED neighbors is the standard SR formulation — bare-vdW occluders leave
+        /// packed protein interiors ~25% "accessible", expanded occluders without the
+        /// center offset swaddle covalent bonds (~1.5 Å) into full burial; both are wrong.
+        /// 0 = fully buried, 1 = fully exposed; atoms lining reachable pockets and channels
+        /// count as surface, unlike a raw neighbor count, and thresholds transfer between
+        /// molecules. <paramref name="pointCount"/> trades accuracy against time (92 ≈ ±5%,
+        /// the NACCESS convention). Directions are tested in cone form: d is occluded by
+        /// neighbor j iff dot(d, normalize(cj-ci)) &gt; (R²+|v|²−reachj²)/(2·R·|v|) with
+        /// R = r_i + probe, reachj = r_j + probe — algebraically identical to the
+        /// center-distance test but ~2× fewer flops.</summary>
+        public static float[] ComputeAccessibility(PdbStructure pdb, float probeRadius = 1.4f, int pointCount = 92)
         {
-            var ao = new float[pdb.Atoms.Count];
-            if (pdb.Atoms.Count == 0) return ao;
+            var access = new float[pdb.Atoms.Count];
+            int n = pdb.Atoms.Count;
+            if (n == 0) return access;
 
-            var grid = new Dictionary<(int, int, int), List<int>>();
-            for (int i = 0; i < pdb.Atoms.Count; i++)
+            var dirs = new Vector3[pointCount]; // golden spiral, one shared orientation (standard SR)
+            const float goldenAngle = 2.39996323f; // π·(3−√5); Mathf.Sqrt isn't a constant expression
+            for (int k = 0; k < pointCount; k++)
             {
-                var p = pdb.Atoms[i].Position;
-                var key = ((int)Mathf.Floor(p.x / radius), (int)Mathf.Floor(p.y / radius), (int)Mathf.Floor(p.z / radius));
-                if (!grid.TryGetValue(key, out var list)) grid[key] = list = new List<int>();
+                float z = 1f - (2f * k + 1f) / pointCount;
+                float r = Mathf.Sqrt(Mathf.Max(0f, 1f - z * z));
+                float phi = goldenAngle * k;
+                dirs[k] = new Vector3(r * Mathf.Cos(phi), r * Mathf.Sin(phi), z);
+            }
+
+            var posRadius = pdb.BuildPosRadius(1f); // Å space: centered xyz, w = vdW radius
+            float maxR = 0f;
+            for (int i = 0; i < n; i++) maxR = Mathf.Max(maxR, posRadius[i].w);
+            float cell = Mathf.Max(0.5f, 2f * (maxR + probeRadius)); // ≥ max occluder center distance
+
+            var grid = new Dictionary<(int, int, int), List<int>>(n);
+            for (int i = 0; i < n; i++)
+            {
+                var p = posRadius[i];
+                var key = ((int)Mathf.Floor(p.x / cell), (int)Mathf.Floor(p.y / cell), (int)Mathf.Floor(p.z / cell));
+                if (!grid.TryGetValue(key, out var list)) grid[key] = list = new List<int>(8);
                 list.Add(i);
             }
-            float r2 = radius * radius;
-            for (int i = 0; i < pdb.Atoms.Count; i++)
+
+            var reach2 = new float[n]; // (r_j + probe)² — how far a neighbor blocks the probe center
+            for (int i = 0; i < n; i++)
             {
-                var p = pdb.Atoms[i].Position;
-                int cx = (int)Mathf.Floor(p.x / radius), cy = (int)Mathf.Floor(p.y / radius), cz = (int)Mathf.Floor(p.z / radius);
-                int count = 0;
+                float rr = posRadius[i].w + probeRadius;
+                reach2[i] = rr * rr;
+            }
+
+            var candDir = new List<Vector3>(64); // reused across atoms (capacity survives Clear)
+            var candCos = new List<float>(64);
+
+            for (int i = 0; i < n; i++)
+            {
+                var ci = posRadius[i];
+                float R = Mathf.Max(ci.w, 1e-4f) + probeRadius; // probe-center distance from c_i
+                float R2 = R * R;
+                int cx = (int)Mathf.Floor(ci.x / cell), cy = (int)Mathf.Floor(ci.y / cell), cz = (int)Mathf.Floor(ci.z / cell);
+                float candidateR2 = R + maxR + probeRadius; // loosest occluder center distance, squared below
+                candidateR2 *= candidateR2;
+
+                candDir.Clear();
+                candCos.Clear();
+                bool swaddled = false; // one neighbor's reach covers the whole probe-center sphere
                 for (int dz = -1; dz <= 1; dz++)
                     for (int dy = -1; dy <= 1; dy++)
                         for (int dx = -1; dx <= 1; dx++)
@@ -386,13 +428,81 @@ namespace MolecularViewer
                             foreach (int j in list)
                             {
                                 if (j == i) continue;
-                                var q = pdb.Atoms[j].Position;
-                                if ((q - p).sqrMagnitude <= r2) count++;
+                                var cj = posRadius[j];
+                                var v = new Vector3(cj.x - ci.x, cj.y - ci.y, cj.z - ci.z);
+                                float dist2 = v.sqrMagnitude;
+                                if (dist2 > candidateR2 || dist2 < 1e-10f) continue;
+                                // cone threshold: d·v̂ > cos ⇔ probe center along d inside j's reach
+                                float cos = (R2 + dist2 - reach2[j]) / (2f * R * Mathf.Sqrt(dist2));
+                                if (cos >= 1f) continue; // cannot occlude any direction
+                                if (cos <= -1f) { swaddled = true; break; } // occludes every direction
+                                candDir.Add(v / Mathf.Sqrt(dist2));
+                                candCos.Add(cos);
                             }
+                            if (swaddled) break;
                         }
-                ao[i] = strength * Mathf.Clamp01(count / fullCount);
+                if (swaddled) { access[i] = 0f; continue; }
+                if (candDir.Count == 0) { access[i] = 1f; continue; }
+
+                int visible = 0;
+                for (int k = 0; k < pointCount; k++)
+                {
+                    var d = dirs[k];
+                    bool occluded = false;
+                    for (int c = 0; c < candDir.Count; c++)
+                    {
+                        if (d.x * candDir[c].x + d.y * candDir[c].y + d.z * candDir[c].z > candCos[c])
+                        {
+                            occluded = true;
+                            break;
+                        }
+                    }
+                    if (!occluded) visible++;
+                }
+                access[i] = (float)visible / pointCount;
             }
-            return ao;
+            return access;
+        }
+
+        const int SasaSyncBakeAtomLimit = 8000; // structures below bake inline (~ms); larger go async
+
+        /// <summary>Bake accessibility for the current probe: inline for small structures,
+        /// on a worker thread for large ones (frame budget). Newest request wins — the
+        /// generation counter discards results superseded before they finished.</summary>
+        void RebakeAccessibility()
+        {
+            if (_pdb == null) return;
+            _sasaBakeGeneration++;
+            if (_pdb.Atoms.Count <= SasaSyncBakeAtomLimit)
+            {
+                _accessibility = ComputeAccessibility(_pdb, _sasaProbe);
+                ApplyColors();
+                return;
+            }
+            var pdb = _pdb;
+            float probe = _sasaProbe;
+            int generation = _sasaBakeGeneration;
+            _sasaTask = Task.Run(() => (generation, ComputeAccessibility(pdb, probe)));
+        }
+
+        /// <summary>Adopt a finished async bake (main thread). Called from UpdateRender.</summary>
+        void PollSasaBake()
+        {
+            if (_sasaTask == null || !_sasaTask.IsCompleted) return;
+            var task = _sasaTask;
+            _sasaTask = null;
+            if (task.IsFaulted)
+            {
+                Debug.LogError($"[MolecularViewer] SASA bake failed: {task.Exception?.GetBaseException()?.Message}");
+                return;
+            }
+            var (generation, access) = task.Result;
+            if (generation != _sasaBakeGeneration) return; // superseded — a newer bake is pending/running
+            if (_pdb != null && access.Length == _pdb.Atoms.Count)
+            {
+                _accessibility = access;
+                ApplyColors();
+            }
         }
 
         /// <summary>Diagnostics: molecule-local bounds of a subunit's atom buffer
@@ -424,6 +534,7 @@ namespace MolecularViewer
         public void UpdateRender()
         {
             if (!IsLoaded) return;
+            PollSasaBake(); // may land while any mode is active
             if (_mode == RenderMode.Surface) return; // surface is a plain MeshRenderer
             var cam = Camera.main;
             var rootL2W = _root.localToWorldMatrix;
@@ -519,9 +630,11 @@ namespace MolecularViewer
                 {
                     int i = sub.AtomIndices[k];
                     var c = _baseColors[i];
-                    if (_densityAO)
+                    if (_sasaAO)
                     {
-                        float occlusion = _bakedAO[i];
+                        // bake reads may trail the toggle (async bake) — unbaked atoms count as exposed
+                        float access = i < _accessibility.Length ? _accessibility[i] : 1f;
+                        float occlusion = _sasaStrength * (1f - access);
                         c = new Vector4(c.x * (1f - occlusion), c.y * (1f - occlusion), c.z * (1f - occlusion), 1f);
                     }
                     colors[k] = new Vector4(c.x, c.y, c.z, alpha);
@@ -615,6 +728,7 @@ namespace MolecularViewer
             foreach (var m in _ownedMaterials)
                 DestroyObject(m);
             _ownedMaterials.Clear();
+            _sasaTask = null; // orphaned worker result is discarded via the generation counter
             IsLoaded = false;
             _pdb = null;
         }

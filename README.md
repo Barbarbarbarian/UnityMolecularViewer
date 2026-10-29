@@ -32,11 +32,15 @@ drawing: **1-3 draw calls for the whole molecule**.
   shell blends over it with correct occlusion and **no CPU sorting**.
 - **Ambient occlusion** — designed for URP's SSAO renderer feature (Source =
   Depth; the impostors write per-pixel sphere depth through their DepthOnly
-  pass). An optional stylized baked neighbor-density AO (`Density AO` toggle)
-  darkens buried atoms without any post-processing. Both are tunable on the
-  controller Inspector: *SSAO Radius* (world units) and *SSAO Intensity* are
-  pushed into the URP renderer assets live (editor and play mode, persisted);
-  `SetDensityAOParams(radius, fullCount, strength)` retunes the baked variant.
+  pass). Optionally, **SASA burial AO** (Shrake-Rupley solvent accessibility)
+  darkens atoms a water probe cannot reach — pockets and channels resolve
+  correctly and thresholds transfer between molecules, which a raw neighbor
+  count cannot do. Both are tunable on the controller Inspector: *SSAO Radius*
+  (world units) and *SSAO Intensity* are pushed into the URP renderer assets
+  live (editor and play mode, persisted); SASA exposes *Probe Radius* (1.4 Å =
+  water; rebake is async for large structures) and *Strength* (recolors
+  instantly). Cuts of the two are complementary: SSAO shades view-dependent
+  crevices, SASA bakes the stable burial cue.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
 - **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of
@@ -117,7 +121,7 @@ viewer.Mode = MoleculeRenderer.RenderMode.Surface;
 viewer.SetSurfaceMesh(prebuiltMesh);
 viewer.SetChainFocus("G", shellAlpha: 0.25f);   // fade everything but chain G
 viewer.Coloring = MoleculeRenderer.ColorMode.Chain;
-viewer.DensityAO = true;
+viewer.SasaAO = true;          // burial AO (Shrake-Rupley, probe 1.4 Å by default)
 // per frame: viewer.UpdateRender();
 ```
 
