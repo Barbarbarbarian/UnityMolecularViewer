@@ -8,6 +8,7 @@
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/AmbientOcclusion.hlsl"
 
 float _SpecularStrength;
 float _Alpha;
@@ -53,12 +54,17 @@ float4 SurfaceShade(Varyings i)
     float rim = pow(1.0 - saturate(dot(nWS, viewWS)), 2.5) * 0.12;
 
     half3 ambient = SampleSH(nWS);
-    float3 lit = i.color.rgb * (ambient * 0.3 + 0.12)
-               + i.color.rgb * diffuse * lightColor
-               + specular * lightColor
-               + i.color.rgb * rim;
+    float3 giTerm = i.color.rgb * (ambient * 0.3 + 0.12);
+    float3 direct = i.color.rgb * diffuse * lightColor
+                  + specular * lightColor
+                  + i.color.rgb * rim;
 
-    return float4(lit, _Alpha);
+    // URP SSAO global texture, split like Lit — see AtomImpostorPass.hlsl.
+    AmbientOcclusionFactor ao = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(i.positionCS));
+    direct *= ao.directAmbientOcclusion;
+    giTerm *= ao.indirectAmbientOcclusion;
+
+    return float4(giTerm + direct, _Alpha);
 }
 
 #endif // MOLECULARVIEWER_SURFACE_LIT_INCLUDED

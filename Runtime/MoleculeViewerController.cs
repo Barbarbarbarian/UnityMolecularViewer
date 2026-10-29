@@ -57,8 +57,18 @@ namespace MolecularViewer
         public bool trajectoryPlaying = true;
 
         [Header("Ambient Occlusion")]
-        [Tooltip("Stylized baked neighbor-density AO. The recommended AO source is URP SSAO (renderer feature).")]
+        [Tooltip("URP SSAO radius in world units — written to the SSAO feature in the URP renderer assets (persists)")]
+        public float ssaoRadius = 0.35f;
+        [Tooltip("URP SSAO darkening strength")]
+        [Range(0f, 4f)] public float ssaoIntensity = 0.5f;
+        [Tooltip("Stylized baked neighbor-density AO. The recommended AO source is URP SSAO (above).")]
         public bool densityAO = false;
+        [Tooltip("Baked AO: neighbor search radius (Å)")]
+        public float densityAORadius = 6f;
+        [Tooltip("Baked AO: neighbor count that reaches full darkening (surface atoms ~10-15, buried 40+)")]
+        public float densityAOFullCount = 30f;
+        [Tooltip("Baked AO: how strongly buried atoms darken")]
+        [Range(0f, 1f)] public float densityAOStrength = 0.35f;
 
         [Tooltip("Per-subunit display overrides (chain id → mode/alpha). Populated from " +
                  "the SubunitDisplay components on the generated subunit nodes; persisted here.")]
@@ -82,6 +92,8 @@ namespace MolecularViewer
 
         string _lastOpaqueChains;
         float _lastShellAlpha = -1f;
+        float _lastSsaoRadius = -1f, _lastSsaoIntensity = -1f;
+        float _lastDensityAORadius = -1f, _lastDensityAOFullCount = -1f, _lastDensityAOStrength = -1f;
 
         void OnDisable()
         {
@@ -280,14 +292,61 @@ namespace MolecularViewer
 
             if (r.Mode != renderMode) r.Mode = renderMode;
             if (r.Coloring != colorMode) r.Coloring = colorMode;
-            if (r.DensityAO != densityAO) r.DensityAO = densityAO;
             if (!Mathf.Approximately(r.SurfaceAlpha, surfaceAlpha)) r.SurfaceAlpha = surfaceAlpha;
+            SyncAOSettings(r, force);
             if (force || _lastOpaqueChains != opaqueChains || !Mathf.Approximately(_lastShellAlpha, shellAlpha))
             {
                 r.SetChainFocus(opaqueChains, shellAlpha);
                 _lastOpaqueChains = opaqueChains;
                 _lastShellAlpha = shellAlpha;
             }
+        }
+
+        /// <summary>Push the two AO parameter sets (URP SSAO, baked density AO) into the
+        /// renderer; both recompute lazily on change, tracked separately from the
+        /// per-subunit override hash.</summary>
+        void SyncAOSettings(MoleculeRenderer r, bool force)
+        {
+            SanitizeAOInputs(); // covers scripted assigns — OnValidate only sees Inspector edits
+            if (r.DensityAO != densityAO) r.DensityAO = densityAO;
+            if (force ||
+                !Mathf.Approximately(_lastDensityAORadius, densityAORadius) ||
+                !Mathf.Approximately(_lastDensityAOFullCount, densityAOFullCount) ||
+                !Mathf.Approximately(_lastDensityAOStrength, densityAOStrength))
+            {
+                r.SetDensityAOParams(densityAORadius, densityAOFullCount, densityAOStrength);
+                _lastDensityAORadius = densityAORadius;
+                _lastDensityAOFullCount = densityAOFullCount;
+                _lastDensityAOStrength = densityAOStrength;
+            }
+            if (force ||
+                !Mathf.Approximately(_lastSsaoRadius, ssaoRadius) ||
+                !Mathf.Approximately(_lastSsaoIntensity, ssaoIntensity))
+            {
+#if UNITY_EDITOR
+                SsaoSettingsApplier.Apply(ssaoRadius, ssaoIntensity); // writes the URP renderer assets
+#endif
+                _lastSsaoRadius = ssaoRadius;
+                _lastSsaoIntensity = ssaoIntensity;
+            }
+        }
+
+        /// <summary>Clamp AO inputs to legal ranges in place — radii have no [Range]
+        /// (sane maxima depend on molecule size), so typed/scripted garbage must
+        /// not reach the AO math: negative/zero radii break the SSAO shader and
+        /// the baked AO spatial hash.</summary>
+        void SanitizeAOInputs()
+        {
+            ssaoRadius = Mathf.Clamp(ssaoRadius, 0.01f, 100f);
+            ssaoIntensity = Mathf.Clamp(ssaoIntensity, 0f, 4f);
+            densityAORadius = Mathf.Clamp(densityAORadius, 1f, 1000f);
+            densityAOFullCount = Mathf.Clamp(densityAOFullCount, 1f, 10000f);
+            densityAOStrength = Mathf.Clamp01(densityAOStrength);
+        }
+
+        void OnValidate()
+        {
+            SanitizeAOInputs(); // snap Inspector edits immediately (editor callback)
         }
 
         void OnDestroy()

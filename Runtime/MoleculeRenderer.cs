@@ -72,6 +72,9 @@ namespace MolecularViewer
         Vector4[] _baseColors = Array.Empty<Vector4>();
 
         bool _densityAO;
+        float _densityAORadius = 6f;
+        float _densityAOFullCount = 30f;
+        float _densityAOStrength = 0.35f;
         float _surfaceAlpha = 1f;
         RenderMode _mode = RenderMode.Spacefill;
         ColorMode _coloring = ColorMode.Element;
@@ -100,6 +103,28 @@ namespace MolecularViewer
         {
             get => _densityAO;
             set { _densityAO = value; ApplyColors(); }
+        }
+
+        /// <summary>Tune the baked AO: neighbor search radius (Å), the neighbor count
+        /// that reaches full darkening, and the darkening ceiling. Recomputes the
+        /// per-atom occlusion and recolors; only visible once <see cref="DensityAO"/> is on.</summary>
+        public void SetDensityAOParams(float radius, float fullCount, float strength)
+        {
+            radius = Mathf.Max(1f, radius); // also the spatial-hash cell size — must stay > 0
+            fullCount = Mathf.Max(1f, fullCount);
+            strength = Mathf.Clamp01(strength);
+            if (Mathf.Approximately(radius, _densityAORadius) &&
+                Mathf.Approximately(fullCount, _densityAOFullCount) &&
+                Mathf.Approximately(strength, _densityAOStrength))
+                return;
+            _densityAORadius = radius;
+            _densityAOFullCount = fullCount;
+            _densityAOStrength = strength;
+            if (_pdb != null)
+            {
+                _bakedAO = ComputeBakedAO(_pdb, radius, fullCount, strength);
+                ApplyColors();
+            }
         }
 
         /// <summary>Alpha for the surface mesh (< 1 switches to the transparent variant).</summary>
@@ -141,7 +166,7 @@ namespace MolecularViewer
 
             _chainAlpha = new float[pdb.Chains.Count];
             Array.Fill(_chainAlpha, 1f);
-            _bakedAO = ComputeBakedAO(pdb);
+            _bakedAO = ComputeBakedAO(pdb, _densityAORadius, _densityAOFullCount, _densityAOStrength);
 
             _impostorOpaque = CreateMaterial(ImpostorShaderName);
             _impostorTransparent = CreateMaterial(ImpostorTransparentShaderName);

@@ -10,6 +10,7 @@
 
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/AmbientOcclusion.hlsl"
 
 StructuredBuffer<float4> _AtomPosRadius; // xyz = molecule-local position (scene units), w = radius
 StructuredBuffer<float4> _AtomColor;     // rgb = CPK/chain color, a = per-chain alpha
@@ -111,11 +112,19 @@ float4 ImpostorShade(Varyings i)
     float specular = pow(saturate(dot(nWS, halfDir)), 40.0) * _SpecularStrength;
     float rim = pow(1.0 - saturate(dot(nWS, viewWS)), 2.5) * _RimStrength;
 
-    float3 lit = i.color.rgb * diffuse * lightColor
-               + specular * lightColor
-               + i.color.rgb * (rim + 0.18); // fixed ambient floor
+    float3 direct = i.color.rgb * diffuse * lightColor
+                  + specular * lightColor;
+    float3 ambient = i.color.rgb * (rim + 0.18); // fixed ambient floor
 
-    return float4(lit, i.color.a);
+    // URP SSAO publishes a global occlusion texture + the _SCREEN_SPACE_OCCLUSION
+    // keyword; split like Lit does — ambient/GI occluded fully, direct light
+    // scaled by the SSAO Direct Lighting Strength slider. No-op (factors = 1)
+    // unless the pass ran and the variant is compiled in.
+    AmbientOcclusionFactor ao = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(i.positionCS));
+    direct *= ao.directAmbientOcclusion;
+    ambient *= ao.indirectAmbientOcclusion;
+
+    return float4(direct + ambient, i.color.a);
 }
 
 float ImpostorDepthOnly(Varyings i)

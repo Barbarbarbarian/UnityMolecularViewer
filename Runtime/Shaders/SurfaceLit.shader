@@ -25,6 +25,7 @@ Shader "MolecularViewer/SurfaceLit"
             ZWrite On
 
             HLSLPROGRAM
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma vertex SurfaceVert
             #pragma fragment Frag
 

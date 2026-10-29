@@ -33,7 +33,10 @@ drawing: **1-3 draw calls for the whole molecule**.
 - **Ambient occlusion** — designed for URP's SSAO renderer feature (Source =
   Depth; the impostors write per-pixel sphere depth through their DepthOnly
   pass). An optional stylized baked neighbor-density AO (`Density AO` toggle)
-  darkens buried atoms without any post-processing.
+  darkens buried atoms without any post-processing. Both are tunable on the
+  controller Inspector: *SSAO Radius* (world units) and *SSAO Intensity* are
+  pushed into the URP renderer assets live (editor and play mode, persisted);
+  `SetDensityAOParams(radius, fullCount, strength)` retunes the baked variant.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
 - **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of

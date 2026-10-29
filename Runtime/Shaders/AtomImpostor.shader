@@ -30,6 +30,7 @@ Shader "MolecularViewer/AtomImpostor"
 
             HLSLPROGRAM
             #pragma target 4.5
+            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma vertex ImpostorVert
             #pragma fragment Frag
 
