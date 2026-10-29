@@ -1,39 +1,52 @@
-// Molecular Viewer — edit-mode player-loop driver.
+// Molecular Viewer — editor-side driver.
 //
-// ExecuteAlways Update() lives in the player loop, which an unfocused/idle
-// editor doesn't tick — so the controller would never load (or play
-// trajectories) in edit mode. This driver keeps one player-loop update queued
-// whenever a viewer needs ticks (loading, self-healing rebuild, or trajectory
-// playback) and goes idle otherwise, so an idle editor burns no CPU.
+// Two jobs in edit mode:
+//  1. Logic: EditorApplication.update ticks every viewer's EditorTick (load
+//     stepping, Inspector-value sync, trajectory frames) — the editor loop never
+//     throttles, unlike the player loop.
+//  2. Rendering: RenderPipelineManager.beginCameraRendering commits the draw —
+//     it fires exactly when a Scene/Game view actually renders, so submissions
+//     and repaints are always in sync (RenderPrimitives is immediate-mode; a
+//     player-loop Update submission would never be consumed by a later repaint).
+// Scene views are repainted only when a viewer reports visual change, so an
+// otherwise idle editor burns no CPU.
 
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace MolecularViewer.EditorCode
 {
     [InitializeOnLoad]
     static class MoleculeViewerEditorDriver
     {
-        static MoleculeViewerEditorDriver() => EditorApplication.update += Drive;
+        static MoleculeViewerEditorDriver()
+        {
+            EditorApplication.update += DriveLogic;
+            RenderPipelineManager.beginCameraRendering += CommitDraws;
+        }
 
-        static void Drive()
+        static void DriveLogic()
         {
             if (Application.isPlaying) return;
-            bool anyViewer = false;
+            bool visualsChanged = false;
             foreach (var ctrl in Object.FindObjectsOfType<MoleculeViewerController>())
             {
                 if (ctrl == null || !ctrl.isActiveAndEnabled) continue;
-                anyViewer = true;
-                if (ctrl.NeedsEditModeTicks)
-                {
-                    ctrl.EditorTick(); // logic stepping — the editor loop never throttles
-                }
+                visualsChanged |= ctrl.EditorTick();
             }
-            if (anyViewer)
+            if (visualsChanged)
+                SceneView.RepaintAll();
+        }
+
+        static void CommitDraws(ScriptableRenderContext context, Camera camera)
+        {
+            if (Application.isPlaying) return;
+            foreach (var ctrl in Object.FindObjectsOfType<MoleculeViewerController>())
             {
-                // render submission happens in the viewer's Update (player loop);
-                // queue one player-loop tick so the Scene view keeps seeing the molecule
-                EditorApplication.QueuePlayerLoopUpdate();
+                if (ctrl != null && ctrl.isActiveAndEnabled)
+                    ctrl.RenderCommit();
             }
         }
     }

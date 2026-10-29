@@ -54,12 +54,6 @@ namespace MolecularViewer
         public int TrajectoryFrame { get; private set; } = -1;
         public int TrajectoryFrameCount => _trajectory?.FrameCount ?? 0;
 
-        /// <summary>Whether this viewer wants edit-mode player-loop ticks (the editor
-        /// driver queues updates only while this is true, then goes idle).</summary>
-        public bool NeedsEditModeTicks =>
-            isActiveAndEnabled && (Renderer == null || _loadTask != null ||
-                                   (_trajectory != null && trajectoryPlaying));
-
         /// <summary>Subunit GameObject by chain id (for animation scripts), or null.</summary>
         public GameObject GetSubunit(char chainId) => Renderer?.GetSubunit(chainId);
 
@@ -90,24 +84,50 @@ namespace MolecularViewer
             if (Application.isPlaying)
             {
                 StepLogic(Time.deltaTime);
-                Renderer?.UpdateRender();
-                return;
+                SyncSettings(force: false);
+                Renderer?.UpdateRender(); // play mode: submit in the player loop
             }
-            // edit mode: logic steps via the editor driver (EditorTick); THIS path only
-            // submits the draw — RenderPrimitives must run inside the player loop or the
-            // render pipeline never consumes it (the Scene view stays empty)
-            Renderer?.UpdateRender();
+            // edit mode: logic runs via EditorTick (editor driver) and rendering via
+            // RenderPipelineManager.beginCameraRendering (editor driver) — see above
         }
 
-        /// <summary>Advance load/playback state. Called from Update in play mode and
-        /// from the editor driver (EditorApplication.update) in edit mode — the editor
-        /// loop keeps ticking reliably while the player loop throttles when unfocused.</summary>
-        public void EditorTick()
+        /// <summary>Advance load/playback state in edit mode (editor driver). Returns
+        /// true when something visually changed and views should repaint.</summary>
+        public bool EditorTick()
         {
-            if (Application.isPlaying) return;
+            if (Application.isPlaying) return false;
             float dt = (float)(UnityEditor.EditorApplication.timeSinceStartup - _lastEditorTick);
             _lastEditorTick = UnityEditor.EditorApplication.timeSinceStartup;
+            int before = VisualStateStamp();
             StepLogic(Mathf.Clamp(dt, 0f, 0.1f));
+            SyncSettings(force: false); // pick up Inspector edits
+            return before != VisualStateStamp();
+        }
+
+        int VisualStateStamp()
+        {
+            unchecked
+            {
+                int hash = 17;
+                hash = hash * 31 + (Renderer != null ? Renderer.SubunitCount : 0);
+                hash = hash * 31 + (IsLoading ? 1 : 0);
+                hash = hash * 31 + (TrajectoryFrame + 1);
+                hash = hash * 31 + (int)renderMode;
+                hash = hash * 31 + (int)colorMode;
+                hash = hash * 31 + opaqueChains.GetHashCode();
+                hash = hash * 31 + (int)(shellAlpha * 100);
+                hash = hash * 31 + (densityAO ? 1 : 0);
+                return hash;
+            }
+        }
+
+        /// <summary>Submit the immediate-mode draws for the current render pipeline
+        /// pass. Called by the editor driver per rendering camera in edit mode; play
+        /// mode submits from Update instead.</summary>
+        public void RenderCommit()
+        {
+            if (Application.isPlaying) return;
+            Renderer?.UpdateRender();
         }
 
         void StepLogic(float deltaTime)
@@ -215,6 +235,7 @@ namespace MolecularViewer
         void SyncSettings(bool force)
         {
             var r = Renderer;
+            if (r == null) return; // editor ticks may run before/after the live instance exists
             if (r.Mode != renderMode) r.Mode = renderMode;
             if (r.Coloring != colorMode) r.Coloring = colorMode;
             if (r.DensityAO != densityAO) r.DensityAO = densityAO;
