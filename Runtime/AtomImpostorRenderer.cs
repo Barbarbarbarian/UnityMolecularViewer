@@ -69,7 +69,10 @@ namespace MolecularViewer
                 shadowCastingMode = ShadowCastingMode.Off,
                 receiveShadows = false
             };
-            Graphics.RenderPrimitives(rp, MeshTopology.Triangles, _atomCount * 2);
+            // 6 vertices per atom: the impostor quad is expanded as 2 non-shared-edge
+            // triangles (kCorners[6]); submitting only *2 leaves 2/3 of the atoms
+            // without geometry — the "spacefill shows only part of the chain" bug
+            Graphics.RenderPrimitives(rp, MeshTopology.Triangles, _atomCount * 6);
         }
 
         void DisposeBuffers()

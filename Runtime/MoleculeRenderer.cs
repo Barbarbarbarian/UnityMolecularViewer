@@ -365,6 +365,26 @@ namespace MolecularViewer
             return ao;
         }
 
+        /// <summary>Diagnostics: molecule-local bounds of a subunit's atom buffer
+        /// (compare against the same chain's cartoon mesh bounds).</summary>
+        public string DescribeSubunitBuffers(char chainId)
+        {
+            foreach (var sub in _subunits)
+            {
+                if (sub.ChainId != chainId) continue;
+                if (sub.Atoms == null || sub.PosRadius == null) return $"chain {chainId}: no buffer";
+                var min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+                var max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+                foreach (var p in sub.PosRadius)
+                {
+                    min = Vector3.Min(min, new Vector3(p.x, p.y, p.z));
+                    max = Vector3.Max(max, new Vector3(p.x, p.y, p.z));
+                }
+                return $"chain {chainId}: atoms={sub.PosRadius.Length} bufferMin={min.ToString("F2")} bufferMax={max.ToString("F2")} localBounds={sub.LocalBounds.center.ToString("F2")}/{sub.LocalBounds.size.ToString("F2")}";
+            }
+            return $"chain {chainId}: not found";
+        }
+
         /// <summary>Submit this frame's draws (play mode, called from Update). Opaque
         /// subunits render first in the geometry queue (depth-written, SSAO-visible);
         /// faded subunits render afterwards in the transparent queue, far-to-near, and
