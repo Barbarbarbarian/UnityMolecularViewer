@@ -8,11 +8,21 @@
 
 using System.Collections;
 using System.Threading.Tasks;
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace MolecularViewer
 {
+    [Serializable]
+    public class SubunitOverrideRecord
+    {
+        public string chainId = "";
+        public int mode = 0;    // SubunitDisplay.ModeOverride as int
+        public float alpha = -1f;
+    }
+
     [ExecuteAlways]
     [AddComponentMenu("Molecular Viewer/Molecule Viewer Controller")]
     [DisallowMultipleComponent]
@@ -50,6 +60,10 @@ namespace MolecularViewer
         [Tooltip("Stylized baked neighbor-density AO. The recommended AO source is URP SSAO (renderer feature).")]
         public bool densityAO = false;
 
+        [Tooltip("Per-subunit display overrides (chain id → mode/alpha). Populated from " +
+                 "the SubunitDisplay components on the generated subunit nodes; persisted here.")]
+        public List<SubunitOverrideRecord> subunitOverrides = new List<SubunitOverrideRecord>();
+
         public MoleculeRenderer Renderer { get; private set; }
         public bool IsLoading { get; private set; }
         public int TrajectoryFrame { get; private set; } = -1;
@@ -63,6 +77,7 @@ namespace MolecularViewer
         XtcReader _trajectory;
         float _frameTimer;
         double _lastEditorTick;
+        int _lastOverrideHash;
         float _lastKickTime = -10f;
 
         string _lastOpaqueChains;
@@ -155,7 +170,11 @@ namespace MolecularViewer
             }
 
             var renderer = new MoleculeRenderer(transform, scale);
-            renderer.Load(task.Result);
+            var records = new List<(char chainId, int mode, float alpha)>(subunitOverrides.Count);
+            foreach (var rec in subunitOverrides)
+                if (!string.IsNullOrEmpty(rec.chainId))
+                    records.Add((rec.chainId[0], rec.mode, rec.alpha));
+            renderer.Load(task.Result, records);
             renderer.SetSurfaceMesh(surfaceMesh);
             Renderer = renderer;
 
@@ -213,6 +232,38 @@ namespace MolecularViewer
         {
             var r = Renderer;
             if (r == null) return; // editor ticks may run before/after the live instance exists
+
+            // collect per-subunit overrides from the generated display components into
+            // the serialized record list (survives domain reloads and scene saves);
+            // refresh the renderer only when they actually change
+            subunitOverrides.Clear();
+            int overrideHash = 0;
+            foreach (var display in FindObjectsOfType<SubunitDisplay>(true))
+            {
+                if (display.modeOverride == SubunitDisplay.ModeOverride.UseViewer &&
+                    display.alphaOverride < 0f) continue; // default — nothing to persist
+                var chain = display.gameObject.name.Length > 0
+                    ? display.gameObject.name.Substring(display.gameObject.name.LastIndexOf('_') + 1)
+                    : "";
+                subunitOverrides.Add(new SubunitOverrideRecord
+                {
+                    chainId = chain,
+                    mode = (int)display.modeOverride,
+                    alpha = display.alphaOverride
+                });
+                unchecked
+                {
+                    overrideHash = overrideHash * 31 + chain.GetHashCode();
+                    overrideHash = overrideHash * 31 + (int)display.modeOverride;
+                    overrideHash = overrideHash * 31 + display.alphaOverride.GetHashCode();
+                }
+            }
+            if (force || overrideHash != _lastOverrideHash)
+            {
+                r.RefreshSubunitStates();
+                _lastOverrideHash = overrideHash;
+            }
+
             if (r.Mode != renderMode) r.Mode = renderMode;
             if (r.Coloring != colorMode) r.Coloring = colorMode;
             if (r.DensityAO != densityAO) r.DensityAO = densityAO;

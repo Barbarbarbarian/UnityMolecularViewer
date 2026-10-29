@@ -27,10 +27,30 @@ namespace MolecularViewer
             public int ChainIndex;
             public char ChainId;
             public AtomImpostorBatch Atoms;      // null when the chain has no atoms
-            public bool Transparent;             // chain alpha < 1
+            public bool Transparent;             // effective alpha < 1
+            public GameObject CartoonGo;         // per-chain ribbon mesh node
+            public SubunitDisplay Display;       // per-subunit overrides (mode/alpha)
             public Bounds LocalBounds;           // molecule-local, scene units
             public List<int> AtomIndices;        // indices into PdbStructure.Atoms
             public Vector4[] PosRadius;          // cached molecule-local atom data
+
+            /// <summary>Resolve the representation this subunit renders with. Explicit
+            /// mapping — the two enums share values but NOT semantics (ModeOverride has
+            /// no Surface; numeric casts would map Cartoon→Surface).</summary>
+            public RenderMode EffectiveMode(RenderMode viewerMode)
+            {
+                if (Display == null || Display.modeOverride == SubunitDisplay.ModeOverride.UseViewer)
+                    return viewerMode;
+                return Display.modeOverride == SubunitDisplay.ModeOverride.Spacefill
+                    ? RenderMode.Spacefill
+                    : RenderMode.Cartoon;
+            }
+
+            /// <summary>Resolve the opacity: explicit override wins over the viewer-level chain alpha.</summary>
+            public float EffectiveAlpha(float viewerChainAlpha)
+                => Display != null && Display.alphaOverride >= 0f
+                    ? Display.alphaOverride
+                    : viewerChainAlpha;
         }
 
         readonly Transform _root;
@@ -55,6 +75,7 @@ namespace MolecularViewer
         float _surfaceAlpha = 1f;
         RenderMode _mode = RenderMode.Spacefill;
         ColorMode _coloring = ColorMode.Element;
+        readonly Dictionary<char, (int mode, float alpha)> _overrideRecords = new Dictionary<char, (int, float)>();
 
         public bool IsLoaded { get; private set; }
         public PdbStructure Structure => _pdb;
@@ -103,11 +124,17 @@ namespace MolecularViewer
             return null;
         }
 
-        /// <summary>Build all render data. Replaces any previously loaded structure.</summary>
-        public void Load(PdbStructure pdb)
+        /// <summary>Build all render data. Replaces any previously loaded structure.
+        /// <paramref name="subunitOverrides"/> (chainId → (modeOverride as int, alphaOverride))
+        /// restores per-subunit display settings after rebuilds.</summary>
+        public void Load(PdbStructure pdb, IReadOnlyList<(char chainId, int mode, float alpha)> subunitOverrides = null)
         {
             Cleanup();
             _pdb = pdb;
+            _overrideRecords.Clear();
+            if (subunitOverrides != null)
+                foreach (var rec in subunitOverrides)
+                    _overrideRecords[rec.chainId] = (rec.mode, rec.alpha);
 
             var extents = pdb.Bounds.extents * _scale;
             WorldBounds = new Bounds(Vector3.zero, extents * 2f + Vector3.one * 0.001f);
@@ -155,6 +182,12 @@ namespace MolecularViewer
 
                 var go = new GameObject(chain.DisplayName());
                 go.transform.SetParent(subunitsRoot.transform, false);
+                var display = go.AddComponent<SubunitDisplay>();
+                if (_overrideRecords.TryGetValue(chain.Id, out var rec))
+                {
+                    display.modeOverride = (SubunitDisplay.ModeOverride)rec.mode;
+                    display.alphaOverride = rec.alpha;
+                }
 
                 var sub = new Subunit
                 {
@@ -163,6 +196,7 @@ namespace MolecularViewer
                     ChainId = chain.Id,
                     AtomIndices = atomIndices,
                     PosRadius = subPos.ToArray(),
+                    Display = display,
                 };
                 if (atomIndices.Count > 0)
                 {
@@ -209,6 +243,8 @@ namespace MolecularViewer
             var renderer = go.AddComponent<MeshRenderer>();
             var material = new Material(litShader);
             renderer.sharedMaterial = material;
+            var sub = _subunitByChainIndex[chainIndex];
+            sub.CartoonGo = go;
             _cartoonParts.Add((go, material, chainIndex));
         }
 
@@ -332,16 +368,21 @@ namespace MolecularViewer
         /// <summary>Submit this frame's draws (play mode, called from Update). Opaque
         /// subunits render first in the geometry queue (depth-written, SSAO-visible);
         /// faded subunits render afterwards in the transparent queue, far-to-near, and
-        /// depth-test against the solid payload — no per-atom CPU sorting needed.</summary>
+        /// depth-test against the solid payload — no per-atom CPU sorting needed.
+        /// Subunits whose GameObject is inactive (or whose effective mode is Cartoon)
+        /// submit no atoms.</summary>
         public void UpdateRender()
         {
-            if (!IsLoaded || _mode != RenderMode.Spacefill) return;
+            if (!IsLoaded) return;
+            if (_mode == RenderMode.Surface) return; // surface is a plain MeshRenderer
             var cam = Camera.main;
             var rootL2W = _root.localToWorldMatrix;
 
             foreach (var sub in _subunits)
             {
                 if (sub.Atoms == null || sub.Transparent) continue;
+                if (!sub.GameObject.activeInHierarchy) continue;
+                if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
                 RenderSubunit(sub, _impostorOpaque, rootL2W);
             }
 
@@ -349,6 +390,8 @@ namespace MolecularViewer
             foreach (var sub in _subunits)
             {
                 if (sub.Atoms == null || !sub.Transparent) continue;
+                if (!sub.GameObject.activeInHierarchy) continue;
+                if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
                 var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
                 var worldBounds = TransformBounds(sub.LocalBounds, l2w);
                 float dist = cam != null
@@ -385,11 +428,26 @@ namespace MolecularViewer
             return new Bounds(center, extents * 2f);
         }
 
+        /// <summary>Re-apply per-subunit visibility (mode) and opacity state — call
+        /// after external code mutates the SubunitDisplay components.</summary>
+        public void RefreshSubunitStates()
+        {
+            if (!IsLoaded) return;
+            ApplyMode();
+            ApplyColors();
+        }
+
         void ApplyMode()
         {
-            bool cartoonOn = _mode == RenderMode.Cartoon;
-            foreach (var (go, _, _) in _cartoonParts)
-                if (go != null) go.SetActive(cartoonOn);
+            // per-subunit: each subunit's cartoon node shows iff its effective mode is
+            // Cartoon (a Spacefill/Cartoon mix within one viewer is legal via overrides)
+            foreach (var (go, _, chainIndex) in _cartoonParts)
+            {
+                if (go == null) continue;
+                var sub = _subunitByChainIndex[chainIndex];
+                bool cartoonOn = sub != null && sub.EffectiveMode(_mode) == RenderMode.Cartoon;
+                go.SetActive(cartoonOn);
+            }
             if (_surfaceObject != null) _surfaceObject.SetActive(_mode == RenderMode.Surface);
         }
 
@@ -399,13 +457,11 @@ namespace MolecularViewer
             if (_baseColors.Length != _pdb.Atoms.Count)
                 _baseColors = _coloring == ColorMode.Element ? _pdb.BuildElementColors() : _pdb.BuildChainColors();
 
-            bool anyAlpha = false;
-            foreach (var a in _chainAlpha) if (a < 0.999f) { anyAlpha = true; break; }
-
             foreach (var sub in _subunits)
             {
                 if (sub.Atoms == null) continue;
-                float alpha = anyAlpha && sub.ChainIndex < _chainAlpha.Length ? _chainAlpha[sub.ChainIndex] : 1f;
+                float chainAlpha = sub.ChainIndex < _chainAlpha.Length ? _chainAlpha[sub.ChainIndex] : 1f;
+                float alpha = sub.EffectiveAlpha(chainAlpha); // per-subunit override wins
                 sub.Transparent = alpha < 0.999f;
 
                 var colors = new Vector4[sub.AtomIndices.Count];
@@ -430,7 +486,9 @@ namespace MolecularViewer
             foreach (var (go, material, chainIndex) in _cartoonParts)
             {
                 if (go == null) continue;
-                float alpha = chainIndex < _chainAlpha.Length ? _chainAlpha[chainIndex] : 1f;
+                var sub = _subunitByChainIndex[chainIndex];
+                float chainAlpha = chainIndex < _chainAlpha.Length ? _chainAlpha[chainIndex] : 1f;
+                float alpha = sub != null ? sub.EffectiveAlpha(chainAlpha) : chainAlpha;
                 UrpMaterialUtil.ConfigureLitSurface(material, ChainPaletteColor(chainIndex), alpha);
             }
         }
