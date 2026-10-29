@@ -330,8 +330,11 @@ namespace MolecularViewer
         }
 
         /// <summary>Stylized AO from neighbor density: atoms buried inside the structure darken.
-        /// Returns per-atom occlusion in [0, strength].</summary>
-        public static float[] ComputeBakedAO(PdbStructure pdb, float radius = 6f, float fullCount = 14f, float strength = 0.45f)
+        /// fullCount is the neighbor count that reaches full occlusion — surface atoms sit
+        /// around 10-15 within the default radius, buried atoms 40+, so the threshold must
+        /// sit between them or the whole model darkens uniformly. Returns per-atom
+        /// occlusion in [0, strength].</summary>
+        public static float[] ComputeBakedAO(PdbStructure pdb, float radius = 6f, float fullCount = 30f, float strength = 0.35f)
         {
             var ao = new float[pdb.Atoms.Count];
             if (pdb.Atoms.Count == 0) return ao;
