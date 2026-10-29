@@ -144,6 +144,19 @@ namespace MolecularViewer
             return chain;
         }
 
+        /// <summary>Atom count grouped by element symbol (e.g. "C"=x, "MG"=y).</summary>
+        public Dictionary<string, int> ElementCensus()
+        {
+            var census = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Atoms.Count; i++)
+            {
+                var symbol = PdbElements.Table[Atoms[i].ElementId].Symbol;
+                census.TryGetValue(symbol, out var n);
+                census[symbol] = n + 1;
+            }
+            return census;
+        }
+
         /// <summary>Atom count per chain (index-aligned with <see cref="Chains"/>).</summary>
         public int[] AtomCountsByChain()
         {
