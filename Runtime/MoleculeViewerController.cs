@@ -1,11 +1,18 @@
 // Molecular Viewer — scene-facing component: loads a PDB from StreamingAssets
 // and drives a MoleculeRenderer every frame.
+//
+// ExecuteAlways: the molecule renders in the Scene/Game views in EDIT mode too
+// (no Play required). The live instance is not serializable, so it tears down
+// on disable/domain-reload and rebuilds lazily from Update — self-healing
+// across play-mode transitions and script recompiles.
 
 using System.Collections;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace MolecularViewer
 {
+    [ExecuteAlways]
     [AddComponentMenu("Molecular Viewer/Molecule Viewer Controller")]
     [DisallowMultipleComponent]
     public class MoleculeViewerController : MonoBehaviour
@@ -32,7 +39,7 @@ namespace MolecularViewer
         [Range(0.05f, 1f)] public float surfaceAlpha = 1f;
 
         [Header("Trajectory (MD playback)")]
-        [Tooltip("GROMACS XTC file in StreamingAssets/Pdb/. Atom count must match the "
+        [Tooltip("GROMACS XTC file in StreamingAssets/Pdb/. Atom count must cover the "
                  + "structure; hydrogens are kept automatically so trajectory indices align.")]
         public string trajectoryFileName = "";
         [Range(1, 60)] public int trajectoryFps = 15;
@@ -47,40 +54,119 @@ namespace MolecularViewer
         public int TrajectoryFrame { get; private set; } = -1;
         public int TrajectoryFrameCount => _trajectory?.FrameCount ?? 0;
 
+        /// <summary>Whether this viewer wants edit-mode player-loop ticks (the editor
+        /// driver queues updates only while this is true, then goes idle).</summary>
+        public bool NeedsEditModeTicks =>
+            isActiveAndEnabled && (Renderer == null || _loadTask != null ||
+                                   (_trajectory != null && trajectoryPlaying));
+
         /// <summary>Subunit GameObject by chain id (for animation scripts), or null.</summary>
         public GameObject GetSubunit(char chainId) => Renderer?.GetSubunit(chainId);
 
-        string _lastOpaqueChains;
-        float _lastShellAlpha = -1f;
+        Task<PdbStructure> _loadTask;
+        string _lastAttemptedFile;
         XtcReader _trajectory;
         float _frameTimer;
+        double _lastEditorTick;
+        float _lastKickTime = -10f;
 
-        IEnumerator Start()
+        string _lastOpaqueChains;
+        float _lastShellAlpha = -1f;
+
+        void OnDisable()
         {
-            IsLoading = true;
-            // trajectories index every atom including hydrogens — keep them when playing one
-            bool withHydrogens = keepHydrogens || !string.IsNullOrEmpty(trajectoryFileName);
-            var loadTask = PdbLoader.LoadFromStreamingAssetsAsync(pdbFileName, withHydrogens);
-            while (!loadTask.IsCompleted) yield return null;
+            // fires on play transitions, domain reloads and scene teardown — tear the
+            // live instance down; Update re-kicks the load when we come back (self-healing)
+            _loadTask = null;
+            _trajectory?.Dispose();
+            _trajectory = null;
+            Renderer?.Dispose();
+            Renderer = null;
+            IsLoading = false;
+        }
 
-            if (loadTask.IsFaulted || loadTask.Result == null)
+        void Update()
+        {
+            if (Application.isPlaying)
             {
-                Debug.LogError($"[MolecularViewer] Failed to load '{pdbFileName}': {loadTask.Exception?.GetBaseException()?.Message}");
-                IsLoading = false;
-                yield break;
+                StepLogic(Time.deltaTime);
+                Renderer?.UpdateRender();
+                return;
+            }
+            // edit mode: logic steps via the editor driver (EditorTick); THIS path only
+            // submits the draw — RenderPrimitives must run inside the player loop or the
+            // render pipeline never consumes it (the Scene view stays empty)
+            Renderer?.UpdateRender();
+        }
+
+        /// <summary>Advance load/playback state. Called from Update in play mode and
+        /// from the editor driver (EditorApplication.update) in edit mode — the editor
+        /// loop keeps ticking reliably while the player loop throttles when unfocused.</summary>
+        public void EditorTick()
+        {
+            if (Application.isPlaying) return;
+            float dt = (float)(UnityEditor.EditorApplication.timeSinceStartup - _lastEditorTick);
+            _lastEditorTick = UnityEditor.EditorApplication.timeSinceStartup;
+            StepLogic(Mathf.Clamp(dt, 0f, 0.1f));
+        }
+
+        void StepLogic(float deltaTime)
+        {
+            if (Renderer == null && !IsLoading && isActiveAndEnabled)
+            {
+                // retry on file-name change, or periodically — editor lifecycle events
+                // (serialization, Inspector refreshes) can drop the live task between
+                // ticks, and a stale _lastAttemptedFile must not wedge the viewer
+                if (_loadTask == null && (_lastAttemptedFile != pdbFileName ||
+                    Time.realtimeSinceStartup - _lastKickTime > 3f))
+                {
+                    bool withHydrogens = keepHydrogens || !string.IsNullOrEmpty(trajectoryFileName);
+                    _loadTask = PdbLoader.LoadFromStreamingAssetsAsync(pdbFileName, withHydrogens);
+                    _lastAttemptedFile = pdbFileName;
+                    _lastKickTime = Time.realtimeSinceStartup;
+                    IsLoading = true;
+                }
+            }
+
+            if (_loadTask != null && _loadTask.IsCompleted)
+            {
+                var finished = _loadTask;
+                _loadTask = null;
+                FinishLoad(finished);
+            }
+
+            if (_trajectory != null && trajectoryPlaying && Renderer != null)
+            {
+                _frameTimer += deltaTime;
+                float interval = 1f / Mathf.Max(1, trajectoryFps);
+                while (_frameTimer >= interval)
+                {
+                    _frameTimer -= interval;
+                    TrajectoryFrame = (TrajectoryFrame + 1) % _trajectory.FrameCount;
+                    ApplyTrajectoryFrame(TrajectoryFrame);
+                }
+            }
+        }
+
+        void FinishLoad(Task<PdbStructure> task)
+        {
+            IsLoading = false;
+            if (task.IsFaulted || task.Result == null)
+            {
+                Debug.LogError($"[MolecularViewer] Failed to load '{pdbFileName}': {task.Exception?.GetBaseException()?.Message}");
+                return; // Update retries when the file name changes
             }
 
             var renderer = new MoleculeRenderer(transform, scale);
-            renderer.Load(loadTask.Result);
+            renderer.Load(task.Result);
             renderer.SetSurfaceMesh(surfaceMesh);
             Renderer = renderer;
 
             if (!string.IsNullOrEmpty(trajectoryFileName))
             {
-                var trajPath = PdbLoader.StreamingAssetsPath(trajectoryFileName);
                 try
                 {
-                    _trajectory = new XtcReader(trajPath);
+                    _trajectory = new XtcReader(PdbLoader.StreamingAssetsPath(trajectoryFileName));
                     // the trajectory may carry atoms the structure skipped (waters, H) —
                     // every structure atom must map into the frame via its serial
                     int maxSerial = 0;
@@ -104,11 +190,13 @@ namespace MolecularViewer
                 }
             }
 
-            IsLoading = false;
-
             SyncSettings(force: true);
             if (autoFitCameraOnLoad)
                 MoleculeRenderer.FitCameraTo(Camera.main, renderer.WorldBounds);
+#if UNITY_EDITOR
+            if (!Application.isPlaying)
+                UnityEditor.SceneView.RepaintAll(); // show the molecule in the Scene view immediately
+#endif
         }
 
         void ApplyTrajectoryFrame(int frame)
@@ -122,24 +210,7 @@ namespace MolecularViewer
             Renderer.SetAtomPositions(positions);
         }
 
-        void LateUpdate()
-        {
-            if (Renderer == null) return;
-            SyncSettings(force: false);
-
-            if (_trajectory != null && trajectoryPlaying)
-            {
-                _frameTimer += Time.deltaTime;
-                float interval = 1f / Mathf.Max(1, trajectoryFps);
-                while (_frameTimer >= interval)
-                {
-                    _frameTimer -= interval;
-                    TrajectoryFrame = (TrajectoryFrame + 1) % _trajectory.FrameCount;
-                    ApplyTrajectoryFrame(TrajectoryFrame);
-                }
-            }
-            Renderer.UpdateRender();
-        }
+        void LateUpdate() { } // rendering happens in Update; kept for clarity
 
         void SyncSettings(bool force)
         {
@@ -158,8 +229,10 @@ namespace MolecularViewer
 
         void OnDestroy()
         {
-            Renderer?.Dispose();
             _trajectory?.Dispose();
+            _trajectory = null;
+            Renderer?.Dispose();
+            Renderer = null;
         }
     }
 }

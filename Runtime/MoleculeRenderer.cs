@@ -128,8 +128,13 @@ namespace MolecularViewer
 
         void BuildSubunits()
         {
+            // tear down leftovers from a previous live instance (edit-mode domain
+            // reloads keep scene objects alive across the rebuild)
+            DestroyObject(_root.Find("Subunits")?.gameObject);
+
             var subunitsRoot = new GameObject("Subunits");
             subunitsRoot.transform.SetParent(_root, false);
+            subunitsRoot.hideFlags = HideFlags.DontSave; // never serialize generated nodes into the scene
 
             var posRadius = _pdb.BuildPosRadius(_scale);
 
@@ -199,6 +204,7 @@ namespace MolecularViewer
 
             var go = new GameObject("Cartoon");
             go.transform.SetParent(subunitGo.transform, false);
+            go.hideFlags = HideFlags.DontSave;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
             var material = new Material(litShader);
@@ -214,13 +220,15 @@ namespace MolecularViewer
         {
             if (_surfaceObject != null)
             {
-                UnityEngine.Object.Destroy(_surfaceObject);
+                DestroyObject(_surfaceObject);
                 _surfaceObject = null;
             }
+            DestroyObject(_root.Find("Surface")?.gameObject); // stale rebuild leftover
             if (mesh == null || _pdb == null) return;
 
             _surfaceObject = new GameObject("Surface");
             _surfaceObject.transform.SetParent(_root, false);
+            _surfaceObject.hideFlags = HideFlags.DontSave;
             _surfaceObject.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = _surfaceObject.AddComponent<MeshRenderer>();
             // atomic-scale bumps + directional shadow maps = shadow acne; AO carries the depth cueing instead

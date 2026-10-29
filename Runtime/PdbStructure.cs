@@ -144,6 +144,25 @@ namespace MolecularViewer
             return chain;
         }
 
+        /// <summary>Atom count per chain (index-aligned with <see cref="Chains"/>).</summary>
+        public int[] AtomCountsByChain()
+        {
+            var counts = new int[Chains.Count];
+            for (int i = 0; i < Atoms.Count; i++) counts[Atoms[i].ChainIndex]++;
+            return counts;
+        }
+
+        /// <summary>Residue sequence numbers of a chain (sorted); gaps reveal disordered
+        /// regions the experiment could not resolve.</summary>
+        public int[] ResidueSeqs(char chainId)
+        {
+            var chain = _chainById.TryGetValue(chainId, out var c) ? c : null;
+            if (chain == null) return new int[0];
+            var seqs = new int[chain.Residues.Count];
+            for (int i = 0; i < seqs.Length; i++) seqs[i] = chain.Residues[i].Seq;
+            return seqs;
+        }
+
         /// <summary>Position of atom <paramref name="i"/> centered and scaled (Å → scene units).</summary>
         public Vector3 ScaledPosition(int i, float scale) => (Atoms[i].Position - Center) * scale;
 
