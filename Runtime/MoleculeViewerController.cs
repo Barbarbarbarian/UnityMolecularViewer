@@ -235,27 +235,41 @@ namespace MolecularViewer
 
             // collect per-subunit overrides from the generated display components into
             // the serialized record list (survives domain reloads and scene saves);
+            // records are keyed by chain id (last writer wins across viewers);
             // refresh the renderer only when they actually change
             subunitOverrides.Clear();
             int overrideHash = 0;
+            var byChain = new Dictionary<string, SubunitOverrideRecord>();
             foreach (var display in FindObjectsOfType<SubunitDisplay>(true))
             {
                 if (display.modeOverride == SubunitDisplay.ModeOverride.UseViewer &&
-                    display.alphaOverride < 0f) continue; // default — nothing to persist
+                    display.alphaOverride < 0f)
+                {
+                    // default — drop any persisted record for this chain
+                    var chainName = display.gameObject.name.Length > 0
+                        ? display.gameObject.name.Substring(display.gameObject.name.LastIndexOf('_') + 1)
+                        : "";
+                    byChain.Remove(chainName);
+                    continue;
+                }
                 var chain = display.gameObject.name.Length > 0
                     ? display.gameObject.name.Substring(display.gameObject.name.LastIndexOf('_') + 1)
                     : "";
-                subunitOverrides.Add(new SubunitOverrideRecord
+                byChain[chain] = new SubunitOverrideRecord
                 {
                     chainId = chain,
                     mode = (int)display.modeOverride,
                     alpha = display.alphaOverride
-                });
+                };
+            }
+            foreach (var rec in byChain.Values)
+            {
+                subunitOverrides.Add(rec);
                 unchecked
                 {
-                    overrideHash = overrideHash * 31 + chain.GetHashCode();
-                    overrideHash = overrideHash * 31 + (int)display.modeOverride;
-                    overrideHash = overrideHash * 31 + display.alphaOverride.GetHashCode();
+                    overrideHash = overrideHash * 31 + rec.chainId.GetHashCode();
+                    overrideHash = overrideHash * 31 + rec.mode;
+                    overrideHash = overrideHash * 31 + rec.alpha.GetHashCode();
                 }
             }
             if (force || overrideHash != _lastOverrideHash)
