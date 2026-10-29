@@ -286,12 +286,14 @@ namespace MolecularViewer
 
         public void ResetChainAlphas() => SetChainFocus("", 1f);
 
-        /// <summary>Pure helper (unit-tested): chains whose id appears in the comma-separated
-        /// list get alpha 1, all others <paramref name="othersAlpha"/>; empty list → all 1.</summary>
+        /// <summary>Pure helper (unit-tested): every chain gets <paramref name="othersAlpha"/>,
+        /// then chains whose id appears in the comma-separated list are raised to 1.
+        /// shellAlpha is therefore a global transparency slider; opaqueChains picks the
+        /// chains that stay solid (focus mode). Empty list = uniform X-ray at othersAlpha.</summary>
         public static float[] ComputeChainAlphas(string opaqueChainIds, float othersAlpha, List<PdbChain> chains)
         {
             var alphas = new float[chains.Count];
-            Array.Fill(alphas, chains.Count == 0 ? 1f : (opaqueChainIds.Length == 0 ? 1f : othersAlpha));
+            Array.Fill(alphas, othersAlpha);
             if (opaqueChainIds.Length == 0) return alphas;
 
             foreach (var part in opaqueChainIds.Split(','))

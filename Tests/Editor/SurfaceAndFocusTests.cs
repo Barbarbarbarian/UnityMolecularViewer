@@ -10,11 +10,11 @@ namespace MolecularViewer.Tests
     public class ChainAlphaTests
     {
         [Test]
-        public void EmptyFocusMakesAllOpaque()
+        public void EmptyFocusAppliesShellAlphaToAll()
         {
             var chains = MakeChains('A', 'B', 'C');
             var alphas = MoleculeRenderer.ComputeChainAlphas("", 0.25f, chains);
-            Assert.AreEqual(new[] { 1f, 1f, 1f }, alphas);
+            Assert.AreEqual(new[] { 0.25f, 0.25f, 0.25f }, alphas);
         }
 
         [Test]
