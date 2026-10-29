@@ -242,8 +242,6 @@ namespace MolecularViewer
                     smallnum = MagicInts[smallidx] / 2;
                 }
                 sizes[0] = sizes[1] = sizes[2] = (uint)MagicInts[smallidx]; // refresh with smallidx!
-                if (i >= 2385 && i <= 2392)
-                    Debug.Log($"[XTC DBG2] i={i} smallidx={smallidx} ints[{tc}]=[{ints[tc]},{ints[tc + 1]},{ints[tc + 2]}]");
                 if (MagicInts[smallidx] == 0)
                     throw new InvalidDataException(
                         $"invalid smallidx {smallidx} after {i}/{natoms} atoms (hdr: prec={precision}, " +

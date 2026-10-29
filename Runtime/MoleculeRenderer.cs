@@ -329,9 +329,9 @@ namespace MolecularViewer
             return ao;
         }
 
-        /// <summary>Submit this frame's draws (call from LateUpdate). Opaque subunits
-        /// render first in the geometry queue (depth-written, SSAO-visible); faded
-        /// subunits render afterwards in the transparent queue, far-to-near, and
+        /// <summary>Submit this frame's draws (play mode, called from Update). Opaque
+        /// subunits render first in the geometry queue (depth-written, SSAO-visible);
+        /// faded subunits render afterwards in the transparent queue, far-to-near, and
         /// depth-test against the solid payload — no per-atom CPU sorting needed.</summary>
         public void UpdateRender()
         {

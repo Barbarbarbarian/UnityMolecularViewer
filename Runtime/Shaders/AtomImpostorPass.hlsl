@@ -14,6 +14,13 @@
 StructuredBuffer<float4> _AtomPosRadius; // xyz = molecule-local position (scene units), w = radius
 StructuredBuffer<float4> _AtomColor;     // rgb = CPK/chain color, a = per-chain alpha
 
+// legacy-pipeline convention properties — CommandBuffer.DrawProcedural touches
+// them internally; declaring them silences the per-draw warnings
+CBUFFER_START(UnityPerMaterial)
+float4 _Color;
+CBUFFER_END
+sampler2D _MainTex;
+
 // per-subunit transform: subunit GameObject local-to-world (composed with the
 // molecule root on the CPU) — rotating a subunit moves its atoms
 float4x4 _ObjectToWorld;

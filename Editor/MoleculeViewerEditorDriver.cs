@@ -12,9 +12,7 @@
 // otherwise idle editor burns no CPU.
 
 using UnityEditor;
-using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace MolecularViewer.EditorCode
 {
@@ -24,29 +22,27 @@ namespace MolecularViewer.EditorCode
         static MoleculeViewerEditorDriver()
         {
             EditorApplication.update += DriveLogic;
-            RenderPipelineManager.beginCameraRendering += CommitDraws;
         }
 
         static void DriveLogic()
         {
             if (Application.isPlaying) return;
-            bool visualsChanged = false;
+            bool anyViewer = false;
             foreach (var ctrl in Object.FindObjectsOfType<MoleculeViewerController>())
             {
                 if (ctrl == null || !ctrl.isActiveAndEnabled) continue;
-                visualsChanged |= ctrl.EditorTick();
+                anyViewer = true;
+                ctrl.EditorTick(); // load stepping, Inspector sync, trajectory frames
             }
-            if (visualsChanged)
-                SceneView.RepaintAll();
-        }
-
-        static void CommitDraws(ScriptableRenderContext context, Camera camera)
-        {
-            if (Application.isPlaying) return;
-            foreach (var ctrl in Object.FindObjectsOfType<MoleculeViewerController>())
+            if (anyViewer)
             {
-                if (ctrl != null && ctrl.isActiveAndEnabled)
-                    ctrl.RenderCommit();
+                // drive one player-loop iteration: runs the viewers' Update, where
+                // Graphics.RenderPrimitives submissions are consumed by the pipeline
+                // (the unfocused/idle editor wouldn't tick the player loop otherwise)
+                EditorApplication.QueuePlayerLoopUpdate();
+                // the Game view renders with the player loop, but the Scene view only
+                // repaints when asked — ask every tick while a molecule is on screen
+                SceneView.RepaintAll();
             }
         }
     }

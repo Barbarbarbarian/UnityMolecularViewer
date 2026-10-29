@@ -9,6 +9,7 @@
 using System.Collections;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace MolecularViewer
 {
@@ -85,49 +86,25 @@ namespace MolecularViewer
             {
                 StepLogic(Time.deltaTime);
                 SyncSettings(force: false);
-                Renderer?.UpdateRender(); // play mode: submit in the player loop
+                Renderer?.UpdateRender(); // play mode: logic + submit in the player loop
+                return;
             }
-            // edit mode: logic runs via EditorTick (editor driver) and rendering via
-            // RenderPipelineManager.beginCameraRendering (editor driver) — see above
-        }
-
-        /// <summary>Advance load/playback state in edit mode (editor driver). Returns
-        /// true when something visually changed and views should repaint.</summary>
-        public bool EditorTick()
-        {
-            if (Application.isPlaying) return false;
-            float dt = (float)(UnityEditor.EditorApplication.timeSinceStartup - _lastEditorTick);
-            _lastEditorTick = UnityEditor.EditorApplication.timeSinceStartup;
-            int before = VisualStateStamp();
-            StepLogic(Mathf.Clamp(dt, 0f, 0.1f));
+            // edit mode: rendering MUST happen here (inside the player loop) —
+            // Graphics.RenderPrimitives is immediate-mode and only consumed by the
+            // render pipeline when submitted during it. The editor driver keeps this
+            // loop ticking by queuing player-loop updates while a viewer exists.
             SyncSettings(force: false); // pick up Inspector edits
-            return before != VisualStateStamp();
+            Renderer?.UpdateRender();
         }
 
-        int VisualStateStamp()
-        {
-            unchecked
-            {
-                int hash = 17;
-                hash = hash * 31 + (Renderer != null ? Renderer.SubunitCount : 0);
-                hash = hash * 31 + (IsLoading ? 1 : 0);
-                hash = hash * 31 + (TrajectoryFrame + 1);
-                hash = hash * 31 + (int)renderMode;
-                hash = hash * 31 + (int)colorMode;
-                hash = hash * 31 + opaqueChains.GetHashCode();
-                hash = hash * 31 + (int)(shellAlpha * 100);
-                hash = hash * 31 + (densityAO ? 1 : 0);
-                return hash;
-            }
-        }
-
-        /// <summary>Submit the immediate-mode draws for the current render pipeline
-        /// pass. Called by the editor driver per rendering camera in edit mode; play
-        /// mode submits from Update instead.</summary>
-        public void RenderCommit()
+        /// <summary>Advance load/playback state in edit mode (editor driver).</summary>
+        public void EditorTick()
         {
             if (Application.isPlaying) return;
-            Renderer?.UpdateRender();
+            float dt = (float)(UnityEditor.EditorApplication.timeSinceStartup - _lastEditorTick);
+            _lastEditorTick = UnityEditor.EditorApplication.timeSinceStartup;
+            StepLogic(Mathf.Clamp(dt, 0f, 0.1f));
+            SyncSettings(force: false); // pick up Inspector edits
         }
 
         void StepLogic(float deltaTime)

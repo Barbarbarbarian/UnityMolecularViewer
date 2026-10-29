@@ -6,6 +6,8 @@ Shader "MolecularViewer/AtomImpostor"
 {
     Properties
     {
+        _Color("_Color", Color) = (1, 1, 1, 1)
+        _MainTex("_MainTex", 2D) = "white" {}
         _SpecularStrength("Specular Strength", Range(0, 1)) = 0.35
         _RimStrength("Rim Strength", Range(0, 1)) = 0.18
     }
