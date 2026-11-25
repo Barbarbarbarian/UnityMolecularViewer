@@ -44,6 +44,45 @@ namespace MolecularViewer.EditorCode
             Debug.Log($"[MolecularViewer] Viewer scene saved to {ScenePath} (loads {DefaultPdb}).");
         }
 
+        [MenuItem("Tools/Molecular Viewer/Export Chain FASTAs")]
+        static void ExportChainFastas()
+        {
+            // prefer a live viewer's structure; otherwise parse the first viewer's file fresh
+            PdbStructure pdb = null;
+            string prefix = "structure";
+            foreach (var ctrl in Object.FindObjectsOfType<MoleculeViewerController>(true))
+            {
+                if (ctrl.Renderer != null && ctrl.Renderer.Structure != null)
+                {
+                    pdb = ctrl.Renderer.Structure;
+                    prefix = Path.GetFileNameWithoutExtension(ctrl.pdbFileName);
+                    break;
+                }
+            }
+            if (pdb == null && Object.FindObjectOfType<MoleculeViewerController>(true) is { } fallback
+                && !string.IsNullOrEmpty(fallback.pdbFileName))
+            {
+                string path = PdbLoader.StreamingAssetsPath(fallback.pdbFileName);
+                if (File.Exists(path))
+                {
+                    pdb = PdbLoader.LoadFromFile(path);
+                    prefix = Path.GetFileNameWithoutExtension(fallback.pdbFileName);
+                }
+            }
+            if (pdb == null)
+            {
+                Debug.LogWarning("[MolecularViewer] Export Chain FASTAs: no viewer with a loaded structure found "
+                                 + "(let one finish loading, or keep its PDB under StreamingAssets/Pdb).");
+                return;
+            }
+
+            string dir = EditorUtility.SaveFolderPanel("Export chain FASTAs to", Application.dataPath, "ChainFastas");
+            if (string.IsNullOrEmpty(dir)) return;
+            var paths = pdb.WriteChainFastas(dir, prefix);
+            Debug.Log($"[MolecularViewer] FASTA_EXPORT {paths.Count} chains -> {dir}\n" + string.Join("\n", paths));
+            if (paths.Count > 0) EditorUtility.RevealInFinder(paths[0]);
+        }
+
         [MenuItem("Tools/Molecular Viewer/Generate Surface Asset")]
         static void GenerateSurfaceAsset()
         {

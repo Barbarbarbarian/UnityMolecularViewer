@@ -19,6 +19,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using UnityEngine;
 
 namespace MolecularViewer
@@ -38,12 +39,14 @@ namespace MolecularViewer
         public bool Polymer;     // true = ATOM record, false = HETATM
         public int Serial;       // 1-based atom serial in the source file — maps
                                  // structure atoms onto trajectory-frame indices
+        public int ResidueIndex; // index into the parent chain's Residues (-1 = non-polymer)
     }
 
     public class PdbResidue
     {
         public int Seq;
         public string Name;
+        public int Index = -1;  // index into the owning chain's Residues (assigned on creation)
         public int CaAtom = -1; // index into PdbStructure.Atoms, -1 = not resolved
         public int OAtom = -1;  // carbonyl oxygen, -1 = not resolved
         public SecondaryStructure SS = SecondaryStructure.Coil;
@@ -108,21 +111,24 @@ namespace MolecularViewer
                 Position = position,
                 ChainIndex = chainIndex,
                 Polymer = polymer,
-                Serial = serial
+                Serial = serial,
+                ResidueIndex = -1
             };
             int atomIndex = Atoms.Count;
+            // residue link must be set BEFORE Add: PdbAtom is a struct and the list stores a
+            // copy of it — assignments after Add only touch the local, not the stored atom
+            if (polymer)
+            {
+                var residue = EnsureResidue(chain, resSeq, resName);
+                atom.ResidueIndex = residue.Index;
+                if (atomName == "CA") residue.CaAtom = atomIndex;
+                else if (atomName == "O") residue.OAtom = atomIndex;
+            }
             Atoms.Add(atom);
 
             if (position.x < _minX) _minX = position.x; if (position.x > _maxX) _maxX = position.x;
             if (position.y < _minY) _minY = position.y; if (position.y > _maxY) _maxY = position.y;
             if (position.z < _minZ) _minZ = position.z; if (position.z > _maxZ) _maxZ = position.z;
-
-            if (polymer)
-            {
-                var residue = EnsureResidue(chain, resSeq, resName);
-                if (atomName == "CA") residue.CaAtom = atomIndex;
-                else if (atomName == "O") residue.OAtom = atomIndex;
-            }
             return atomIndex;
         }
 
@@ -174,6 +180,60 @@ namespace MolecularViewer
             var seqs = new int[chain.Residues.Count];
             for (int i = 0; i < seqs.Length; i++) seqs[i] = chain.Residues[i].Seq;
             return seqs;
+        }
+
+        /// <summary>Three-letter PDB residue codes to one-letter amino acid codes. Standard 20,
+        /// plus ambiguity codes (ASX/GLX), selenocysteine/pyrrolysine, the common
+        /// selenomethionine expression tag (MSE), and UNK. Anything else maps to X.</summary>
+        static readonly Dictionary<string, char> AminoAcidCodes = new Dictionary<string, char>(StringComparer.Ordinal)
+        {
+            ["ALA"] = 'A', ["ARG"] = 'R', ["ASN"] = 'N', ["ASP"] = 'D', ["CYS"] = 'C',
+            ["GLN"] = 'Q', ["GLU"] = 'E', ["GLY"] = 'G', ["HIS"] = 'H', ["ILE"] = 'I',
+            ["LEU"] = 'L', ["LYS"] = 'K', ["MET"] = 'M', ["PHE"] = 'F', ["PRO"] = 'P',
+            ["SER"] = 'S', ["THR"] = 'T', ["TRP"] = 'W', ["TYR"] = 'Y', ["VAL"] = 'V',
+            ["ASX"] = 'B', ["GLX"] = 'Z', ["SEC"] = 'U', ["PYL"] = 'O', ["MSE"] = 'M',
+            ["UNK"] = 'X',
+        };
+
+        /// <summary>Write one FASTA file per polymer chain into <paramref name="directory"/>
+        /// ("{prefix}_chain_{Id}.fasta"). Sequences come from the ATOM-derived residues in file
+        /// order; non-standard residues become X; the header records the first/last resSeq so a
+        /// sequence index can be mapped back to structure numbering (numbering may be
+        /// non-contiguous — the residue list, not arithmetic, is the map). Chain ids may differ
+        /// only in case (6J5J has chains A..S AND a..u) and many file systems are case-sensitive
+        /// in name only — a colliding id gets a numeric suffix ("_chain_a_2.fasta"). Returns the
+        /// written file paths (the header always carries the true chain id).</summary>
+        public List<string> WriteChainFastas(string directory, string prefix)
+        {
+            Directory.CreateDirectory(directory);
+            var paths = new List<string>();
+            var usedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var chain in Chains)
+            {
+                if (chain.Residues.Count == 0) continue;
+                var letters = new char[chain.Residues.Count];
+                for (int i = 0; i < chain.Residues.Count; i++)
+                {
+                    var name = chain.Residues[i].Name ?? "";
+                    letters[i] = AminoAcidCodes.TryGetValue(name.ToUpperInvariant(), out var code) ? code : 'X';
+                }
+                string seq = new string(letters);
+                string header = ">" + prefix + "_chain_" + chain.Id
+                    + " subunit=" + chain.DisplayName()
+                    + " residues=" + chain.Residues.Count
+                    + " resSeq " + chain.Residues[0].Seq + "-" + chain.Residues[chain.Residues.Count - 1].Seq
+                    + " (ATOM-derived; numbering may be non-contiguous)";
+                string body = "";
+                for (int i = 0; i < seq.Length; i += 60)
+                    body += (i > 0 ? "\n" : "") + seq.Substring(i, Math.Min(60, seq.Length - i));
+                string stem = prefix + "_chain_" + chain.Id;
+                string candidate = stem;
+                for (int n = 2; !usedFiles.Add(candidate); n++) candidate = stem + "_" + n;
+                string path = Path.Combine(directory, candidate + ".fasta");
+                File.WriteAllText(path, header + "\n" + body + "\n");
+                paths.Add(path);
+            }
+            return paths;
         }
 
         /// <summary>Position of atom <paramref name="i"/> centered and scaled (Å → scene units).</summary>
@@ -296,7 +356,7 @@ namespace MolecularViewer
         {
             if (!chain.BySeq.TryGetValue(seq, out var residue))
             {
-                residue = new PdbResidue { Seq = seq, Name = name };
+                residue = new PdbResidue { Seq = seq, Name = name, Index = chain.Residues.Count };
                 chain.BySeq[seq] = residue;
                 chain.Residues.Add(residue);
             }

@@ -90,6 +90,9 @@ namespace MolecularViewer
         RenderMode _mode = RenderMode.Spacefill;
         ColorMode _coloring = ColorMode.Element;
         readonly Dictionary<char, (int mode, float alpha)> _overrideRecords = new Dictionary<char, (int, float)>();
+        readonly Dictionary<char, HashSet<int>> _highlightResidues = new Dictionary<char, HashSet<int>>();
+        readonly Dictionary<char, Color> _highlightTints = new Dictionary<char, Color>();
+        float _highlightDim = 0.35f;
 
         public bool IsLoaded { get; private set; }
         public PdbStructure Structure => _pdb;
@@ -99,6 +102,9 @@ namespace MolecularViewer
         /// camera auto-fit framed empty space once a viewer sat away from the origin.)</summary>
         public Bounds WorldBounds => TransformBounds(_localBounds, _root.localToWorldMatrix);
         public int SubunitCount => _subunits.Count;
+        /// <summary>True while at least one chain carries residue highlights
+        /// (see <see cref="SetResidueHighlights"/>).</summary>
+        public bool HasResidueHighlights => _highlightResidues.Count > 0;
 
         public RenderMode Mode
         {
@@ -682,6 +688,87 @@ namespace MolecularViewer
             ApplySurfaceBurial(); // entering Surface mode with SASA AO on starts the lookup here
         }
 
+        /// <summary>Highlight residues in one chain: selected residues render in
+        /// <paramref name="tint"/> (default amber), all other atoms of the chain dim to
+        /// <paramref name="othersDim"/>; that chain's ribbon dims by the same factor. Pass an
+        /// empty list to clear one chain; <see cref="ClearResidueHighlights"/> clears all.
+        /// Ribbons cannot take per-residue color (URP Lit has no vertex colors) — they only
+        /// dim. Composes multiplicatively with SASA burial AO.</summary>
+        public void SetResidueHighlights(char chainId, IReadOnlyList<int> resSeqs, Color? tint = null, float othersDim = 0.35f)
+        {
+            if (resSeqs == null || resSeqs.Count == 0)
+            {
+                _highlightResidues.Remove(chainId);
+                _highlightTints.Remove(chainId);
+                ApplyColors();
+                return;
+            }
+            _highlightResidues[chainId] = new HashSet<int>(resSeqs);
+            _highlightTints[chainId] = tint ?? new Color(1f, 0.85f, 0.25f);
+            _highlightDim = Mathf.Clamp01(othersDim);
+            ApplyColors();
+        }
+
+        /// <summary>Remove all residue highlights.</summary>
+        public void ClearResidueHighlights()
+        {
+            if (_highlightResidues.Count == 0) return;
+            _highlightResidues.Clear();
+            _highlightTints.Clear();
+            ApplyColors();
+        }
+
+        /// <summary>Composed display color for one atom: base color × SASA burial (if on) ×
+        /// residue-highlight state (selected → tint, others × dim), with the effective chain
+        /// alpha. Single source of truth shared by <see cref="ApplyColors"/> and
+        /// <see cref="TryGetAtomColor"/> — keep any new term in ONE place: here.</summary>
+        Vector4 ComposeAtomDisplayColor(int atomIndex)
+        {
+            var atom = _pdb.Atoms[atomIndex];
+            var c = _baseColors[atomIndex];
+            if (_sasaAO)
+            {
+                // bake reads may trail the toggle (async bake) — unbaked atoms count as exposed
+                float access = atomIndex < _accessibility.Length ? _accessibility[atomIndex] : 1f;
+                float occlusion = _sasaStrength * (1f - access);
+                c = new Vector4(c.x * (1f - occlusion), c.y * (1f - occlusion), c.z * (1f - occlusion), 1f);
+            }
+
+            var chain = _pdb.Chains[atom.ChainIndex];
+            float alpha = AtomAlpha(atom.ChainIndex);
+            if (_highlightResidues.Count > 0 && _highlightResidues.TryGetValue(chain.Id, out var set))
+            {
+                int seq = atom.ResidueIndex >= 0 && atom.ResidueIndex < chain.Residues.Count
+                    ? chain.Residues[atom.ResidueIndex].Seq
+                    : -1;
+                if (set.Contains(seq))
+                    return new Vector4(_highlightTints[chain.Id].r, _highlightTints[chain.Id].g, _highlightTints[chain.Id].b, alpha);
+                c = new Vector4(c.x * _highlightDim, c.y * _highlightDim, c.z * _highlightDim, 1f);
+            }
+            return new Vector4(c.x, c.y, c.z, alpha);
+        }
+
+        /// <summary>Effective per-atom alpha: chain alpha from the focus settings, overridden by
+        /// the subunit's alpha override (per-subunit override wins, as everywhere).</summary>
+        float AtomAlpha(byte chainIndex)
+        {
+            float chainAlpha = chainIndex < _chainAlpha.Length ? _chainAlpha[chainIndex] : 1f;
+            var sub = _subunitByChainIndex.TryGetValue(chainIndex, out var s) ? s : null;
+            return sub != null ? sub.EffectiveAlpha(chainAlpha) : chainAlpha;
+        }
+
+        /// <summary>Diagnostic readback of the composed color (base × burial × highlight, and the
+        /// effective alpha) the atoms are drawn with — same code path as the per-frame buffer
+        /// fill, so tests and scripts verify what actually renders. False for an out-of-range
+        /// index or before Load.</summary>
+        public bool TryGetAtomColor(int atomIndex, out Vector4 color)
+        {
+            color = default;
+            if (!IsLoaded || _pdb == null || atomIndex < 0 || atomIndex >= _pdb.Atoms.Count) return false;
+            color = ComposeAtomDisplayColor(atomIndex);
+            return true;
+        }
+
         void ApplyColors()
         {
             if (!IsLoaded || _pdb == null) return;
@@ -692,23 +779,11 @@ namespace MolecularViewer
             {
                 if (sub.Atoms == null) continue;
                 float chainAlpha = sub.ChainIndex < _chainAlpha.Length ? _chainAlpha[sub.ChainIndex] : 1f;
-                float alpha = sub.EffectiveAlpha(chainAlpha); // per-subunit override wins
-                sub.Transparent = alpha < 0.999f;
+                sub.Transparent = sub.EffectiveAlpha(chainAlpha) < 0.999f; // routes opaque vs transparent draws
 
                 var colors = new Vector4[sub.AtomIndices.Count];
                 for (int k = 0; k < sub.AtomIndices.Count; k++)
-                {
-                    int i = sub.AtomIndices[k];
-                    var c = _baseColors[i];
-                    if (_sasaAO)
-                    {
-                        // bake reads may trail the toggle (async bake) — unbaked atoms count as exposed
-                        float access = i < _accessibility.Length ? _accessibility[i] : 1f;
-                        float occlusion = _sasaStrength * (1f - access);
-                        c = new Vector4(c.x * (1f - occlusion), c.y * (1f - occlusion), c.z * (1f - occlusion), 1f);
-                    }
-                    colors[k] = new Vector4(c.x, c.y, c.z, alpha);
-                }
+                    colors[k] = ComposeAtomDisplayColor(sub.AtomIndices[k]);
                 sub.Atoms.SetColors(colors);
             }
             ApplyCartoonSurface();
@@ -885,7 +960,11 @@ namespace MolecularViewer
                 var sub = _subunitByChainIndex[chainIndex];
                 float chainAlpha = chainIndex < _chainAlpha.Length ? _chainAlpha[chainIndex] : 1f;
                 float alpha = sub != null ? sub.EffectiveAlpha(chainAlpha) : chainAlpha;
-                UrpMaterialUtil.ConfigureLitSurface(material, ChainPaletteColor(chainIndex), alpha);
+                var color = ChainPaletteColor(chainIndex);
+                // ribbons can't take per-residue vertex colors, but they dim with the chain
+                if (_pdb != null && _highlightResidues.TryGetValue(_pdb.Chains[chainIndex].Id, out _))
+                    color = new Color(color.r * _highlightDim, color.g * _highlightDim, color.b * _highlightDim);
+                UrpMaterialUtil.ConfigureLitSurface(material, color, alpha);
             }
         }
 
