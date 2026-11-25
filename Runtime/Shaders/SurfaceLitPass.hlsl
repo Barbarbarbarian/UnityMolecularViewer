@@ -31,7 +31,10 @@ struct Varyings
 Varyings SurfaceVert(Attributes input)
 {
     Varyings o;
-    float3 posWS = mul(GetObjectToWorldMatrix(), input.positionOS.xyz);
+    // explicit homogeneous coordinate: a bare float3 in a 4x4 mul leaves w to the
+    // compiler's vector promotion (0 here), which drops the object's translation —
+    // the surface then rendered at the world origin, rotated but never moved
+    float3 posWS = mul(GetObjectToWorldMatrix(), float4(input.positionOS.xyz, 1.0)).xyz;
     o.positionCS = mul(UNITY_MATRIX_VP, float4(posWS, 1.0));
     o.normalWS = normalize(mul((float3x3)GetObjectToWorldMatrix(), input.normalOS));
     o.posWS = posWS;
