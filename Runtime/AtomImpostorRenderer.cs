@@ -55,13 +55,16 @@ namespace MolecularViewer
 
         /// <summary>Submit one draw. <paramref name="material"/> selects the opaque or
         /// transparent impostor variant; buffers and the subunit transform travel in
-        /// the property block.</summary>
-        public void Render(Material material, Matrix4x4 objectToWorld, Bounds worldBounds)
+        /// the property block. <paramref name="radiusScale"/> scales every atom's radius
+        /// with the subunit's GameObject scale — radii live in the vertex data, outside
+        /// the matrix (<see cref="MoleculeRenderer.AtomRadiusScale(Vector3)"/>).</summary>
+        public void Render(Material material, Matrix4x4 objectToWorld, Bounds worldBounds, float radiusScale)
         {
             if (material == null || !HasData) return;
             _mpb.SetBuffer("_AtomPosRadius", _posRadius);
             _mpb.SetBuffer("_AtomColor", _colors);
             _mpb.SetMatrix("_ObjectToWorld", objectToWorld);
+            _mpb.SetFloat("_RadiusScale", radiusScale);
             var rp = new RenderParams(material)
             {
                 worldBounds = worldBounds,

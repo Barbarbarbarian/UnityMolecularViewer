@@ -106,10 +106,97 @@ namespace MolecularViewer.Tests
             Object.DestroyImmediate(root); // cascades into subunit children
         }
 
+        [Test]
+        public void AtomRadiiFollowTheHierarchyScale()
+        {
+            // regression: radii live in the vertex buffer, outside the object-to-world matrix,
+            // and the shader used them as-is — a root scaled 2x spread the atoms out at their
+            // old size (a lacy cloud of gaps) while the cartoon and surface scaled normally
+            var root = new GameObject("MoleculeTestRoot");
+            root.transform.localScale = Vector3.one * 2f;
+            var renderer = new MoleculeRenderer(root.transform, 0.1f);
+            renderer.Load(PdbStructureTests.ParseText(PdbStructureTests.BuildSyntheticPdb()));
+            Assert.AreEqual(2f, renderer.GetAtomRadiusScale('A'), 1e-4f);
+
+            renderer.GetSubunit('A').transform.localScale = Vector3.one * 3f; // composes with the root
+            Assert.AreEqual(6f, renderer.GetAtomRadiusScale('A'), 1e-3f);
+
+            renderer.Dispose();            // GraphicsBuffers first
+            Object.DestroyImmediate(root); // cascades into subunit children
+        }
+
+        [Test]
+        public void RadiusScaleSurvivesMirrorAndNonUniformScale()
+        {
+            Assert.AreEqual(1f, MoleculeRenderer.AtomRadiusScale(new Vector3(-1f, 1f, 1f)), 1e-5f, "a mirror keeps the radius");
+            Assert.AreEqual(2f, MoleculeRenderer.AtomRadiusScale(new Vector3(8f, 1f, 1f)), 1e-4f, "non-uniform: the volume-equivalent scale");
+            Assert.Greater(MoleculeRenderer.AtomRadiusScale(new Vector3(0f, 1f, 1f)), 0f, "a collapsed axis is floored, never zero");
+        }
+
+        [Test]
+        public void WorldBoundsFollowTheMoleculeRoot()
+        {
+            // regression: WorldBounds was a snapshot centred on the world origin, so camera
+            // auto-fit framed empty space once a viewer sat away from the origin
+            var root = new GameObject("MoleculeTestRoot");
+            var renderer = new MoleculeRenderer(root.transform, 0.1f);
+            renderer.Load(PdbStructureTests.ParseText(PdbStructureTests.BuildSyntheticPdb()));
+            var atOrigin = renderer.WorldBounds;
+            AssertVectorEqual(Vector3.zero, atOrigin.center);
+
+            root.transform.position = new Vector3(3f, -2f, 5f); // moved AFTER Load
+            AssertVectorEqual(new Vector3(3f, -2f, 5f), renderer.WorldBounds.center);
+
+            root.transform.localScale = Vector3.one * 2f;
+            AssertVectorEqual(atOrigin.size * 2f, renderer.WorldBounds.size);
+
+            root.transform.localScale = Vector3.one;
+            root.transform.rotation = Quaternion.Euler(0f, 0f, 90f); // x/y extents swap exactly
+            var rotated = renderer.WorldBounds;
+            Assert.AreEqual(atOrigin.extents.x, rotated.extents.y, 1e-4f);
+            Assert.AreEqual(atOrigin.extents.y, rotated.extents.x, 1e-4f);
+            Assert.AreEqual(atOrigin.extents.z, rotated.extents.z, 1e-4f);
+            AssertVectorEqual(new Vector3(3f, -2f, 5f), rotated.center);
+
+            renderer.Dispose();            // GraphicsBuffers first
+            Object.DestroyImmediate(root); // cascades into subunit children
+        }
+
+        [Test]
+        public void AutoFitBoundsUnionsTheViewersThatAutoFit()
+        {
+            var own = new Bounds(new Vector3(0f, 0f, 40f), new Vector3(2f, 2f, 2f));
+            Assert.AreEqual(own, MoleculeRenderer.AutoFitBounds(own, null));
+
+            var root = new GameObject("MoleculeTestRoot");
+            root.transform.position = new Vector3(30f, 0f, 0f);
+            var renderer = new MoleculeRenderer(root.transform, 0.1f);
+            Assert.AreEqual(own, MoleculeRenderer.AutoFitBounds(own, new[] { renderer }), "a peer that is not loaded yet contributes nothing");
+
+            renderer.Load(PdbStructureTests.ParseText(PdbStructureTests.BuildSyntheticPdb()));
+            var peer = renderer.WorldBounds;
+            var frame = MoleculeRenderer.AutoFitBounds(own, new[] { renderer });
+            // compare the corners directly: Bounds.Contains uses strict inequalities, so a
+            // member's own corner — which defines the union's boundary — is never "contained"
+            AssertVectorEqual(Vector3.Min(own.min, peer.min), frame.min);
+            AssertVectorEqual(Vector3.Max(own.max, peer.max), frame.max);
+            Assert.Greater(frame.size.x, own.size.x);
+
+            renderer.Dispose();            // GraphicsBuffers first
+            Object.DestroyImmediate(root); // cascades into subunit children
+        }
+
         static void AssertMatrixEqual(Matrix4x4 expected, Matrix4x4 actual)
         {
             for (int i = 0; i < 16; i++)
                 Assert.AreEqual(expected[i], actual[i], 1e-5f, $"matrix element {i}");
+        }
+
+        static void AssertVectorEqual(Vector3 expected, Vector3 actual)
+        {
+            Assert.AreEqual(expected.x, actual.x, 1e-4f, "x");
+            Assert.AreEqual(expected.y, actual.y, 1e-4f, "y");
+            Assert.AreEqual(expected.z, actual.z, 1e-4f, "z");
         }
     }
 }

@@ -22,9 +22,13 @@ float4 _Color;
 CBUFFER_END
 sampler2D _MainTex;
 
-// per-subunit transform: subunit GameObject local-to-world (composed with the
-// molecule root on the CPU) — rotating a subunit moves its atoms
+// per-subunit transform: the subunit GameObject's own local-to-world, which already
+// composes the molecule root — moving or rotating the subunit OR the root moves its atoms
 float4x4 _ObjectToWorld;
+
+// atom radii sit in the vertex buffer, outside _ObjectToWorld: the subunit's scale
+// (root × subunit) is passed separately so the spheres grow with their spacing
+float _RadiusScale;
 
 float _SpecularStrength;
 float _RimStrength;
@@ -51,16 +55,17 @@ struct Varyings
                 uint atomIdx = id / 6u;
                 float4 atom = _AtomPosRadius[atomIdx];
 
-                // molecule-local -> world via the subunit transform (rotation/translation;
+                // molecule-local -> world via the subunit transform (rotation/translation/scale;
                 // the buffer stores molecule-local positions with radii in w)
                 float3 worldPos = mul(_ObjectToWorld, float4(atom.xyz, 1.0)).xyz;
                 float3 centerVS = mul(UNITY_MATRIX_V, float4(worldPos, 1.0)).xyz;
-                float3 posVS = centerVS + float3(kCorners[id % 6u] * (atom.w * 1.02), 0.0);
+                float radius = atom.w * _RadiusScale;
+                float3 posVS = centerVS + float3(kCorners[id % 6u] * (radius * 1.02), 0.0);
 
                 o.positionCS = mul(UNITY_MATRIX_P, float4(posVS, 1.0));
                 o.posVS = posVS;
                 o.centerVS = centerVS;
-                o.radius = atom.w;
+                o.radius = radius;
                 o.color = _AtomColor[atomIdx];
                 return o;
             }

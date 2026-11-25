@@ -71,6 +71,7 @@ namespace MolecularViewer
         float[] _chainAlpha = Array.Empty<float>();
         float[] _accessibility = Array.Empty<float>(); // per-atom Shrake-Rupley solvent access [0,1]
         Vector4[] _baseColors = Array.Empty<Vector4>();
+        Bounds _localBounds; // molecule-local (root space): atom centres, centred on the origin
 
         bool _sasaAO;
         float _sasaProbe = 1.4f;
@@ -84,7 +85,11 @@ namespace MolecularViewer
 
         public bool IsLoaded { get; private set; }
         public PdbStructure Structure => _pdb;
-        public Bounds WorldBounds { get; private set; }
+        /// <summary>World-space bounds of the whole structure, following the molecule root's
+        /// CURRENT transform (position, rotation, scale) — computed on demand, because the root
+        /// may be moved after Load. (It used to be a snapshot centred on the world origin, so
+        /// camera auto-fit framed empty space once a viewer sat away from the origin.)</summary>
+        public Bounds WorldBounds => TransformBounds(_localBounds, _root.localToWorldMatrix);
         public int SubunitCount => _subunits.Count;
 
         public RenderMode Mode
@@ -161,7 +166,7 @@ namespace MolecularViewer
                     _overrideRecords[rec.chainId] = (rec.mode, rec.alpha);
 
             var extents = pdb.Bounds.extents * _scale;
-            WorldBounds = new Bounds(Vector3.zero, extents * 2f + Vector3.one * 0.001f);
+            _localBounds = new Bounds(Vector3.zero, extents * 2f + Vector3.one * 0.001f);
 
             _chainAlpha = new float[pdb.Chains.Count];
             Array.Fill(_chainAlpha, 1f);
@@ -543,7 +548,7 @@ namespace MolecularViewer
                 if (sub.Atoms == null || sub.Transparent) continue;
                 if (!sub.GameObject.activeInHierarchy) continue;
                 if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
-                RenderSubunit(sub, _impostorOpaque, AtomObjectToWorld(sub));
+                RenderSubunit(sub, _impostorOpaque);
             }
 
             _transparentScratch.Clear();
@@ -561,7 +566,7 @@ namespace MolecularViewer
             }
             _transparentScratch.Sort((x, y) => y.dist.CompareTo(x.dist)); // far first
             foreach (var (sub, worldBounds, _) in _transparentScratch)
-                sub.Atoms.Render(_impostorTransparent, AtomObjectToWorld(sub), worldBounds);
+                sub.Atoms.Render(_impostorTransparent, AtomObjectToWorld(sub), worldBounds, AtomRadiusScale(sub));
         }
 
         /// <summary>Object-to-world matrix the atoms of <paramref name="chainId"/> are drawn
@@ -583,10 +588,39 @@ namespace MolecularViewer
         /// combined with Y turned them about no recognisable world axis, off their cartoon.</summary>
         static Matrix4x4 AtomObjectToWorld(Subunit sub) => sub.GameObject.transform.localToWorldMatrix;
 
-        void RenderSubunit(Subunit sub, Material material, Matrix4x4 objectToWorld)
+        /// <summary>Atom-radius multiplier the atoms of <paramref name="chainId"/> are drawn
+        /// with: the scale of the subunit's hierarchy (molecule root × subunit). Zero for an
+        /// unknown chain.</summary>
+        public float GetAtomRadiusScale(char chainId)
+        {
+            foreach (var sub in _subunits)
+                if (sub.ChainId == chainId && sub.GameObject != null)
+                    return AtomRadiusScale(sub.GameObject.transform.lossyScale);
+            return 0f;
+        }
+
+        /// <summary>Atom radii sit in the vertex data, outside the object-to-world matrix, so a
+        /// scaled GameObject has to scale them explicitly (the original shader used the buffer
+        /// radius as-is: a root scaled 2x spread the atoms out at their old size). Uniform
+        /// scaling maps exactly. A sphere impostor cannot become an ellipsoid, so under
+        /// non-uniform scaling the radius follows the volume-equivalent (geometric mean) scale
+        /// and the atoms stay spheres. Mirrored (negative) scales keep the radius; collapsed
+        /// axes are floored so the factor is never zero.</summary>
+        public static float AtomRadiusScale(Vector3 lossyScale)
+        {
+            float sx = Mathf.Max(Mathf.Abs(lossyScale.x), 1e-4f);
+            float sy = Mathf.Max(Mathf.Abs(lossyScale.y), 1e-4f);
+            float sz = Mathf.Max(Mathf.Abs(lossyScale.z), 1e-4f);
+            return Mathf.Pow(sx * sy * sz, 1f / 3f);
+        }
+
+        static float AtomRadiusScale(Subunit sub) => AtomRadiusScale(sub.GameObject.transform.lossyScale);
+
+        void RenderSubunit(Subunit sub, Material material)
         {
             if (material == null || !sub.Atoms.HasData) return;
-            sub.Atoms.Render(material, objectToWorld, TransformBounds(sub.LocalBounds, objectToWorld));
+            var objectToWorld = AtomObjectToWorld(sub);
+            sub.Atoms.Render(material, objectToWorld, TransformBounds(sub.LocalBounds, objectToWorld), AtomRadiusScale(sub));
         }
 
         static Bounds TransformBounds(Bounds b, Matrix4x4 m)
@@ -694,6 +728,20 @@ namespace MolecularViewer
 
         /// <summary>Position <paramref name="cam"/> so the whole structure fits in view.</summary>
         public void FitCamera(Camera cam, float padding = 1.15f) => FitCameraTo(cam, WorldBounds, padding);
+
+        /// <summary>Bounds to frame when a viewer auto-fits its camera: <paramref name="own"/>,
+        /// plus every other loaded viewer in the scene that also auto-fits
+        /// (<paramref name="autoFitPeers"/>). Several viewers then share one stable framing —
+        /// the last to finish loading no longer pulls the camera onto itself.</summary>
+        public static Bounds AutoFitBounds(Bounds own, IReadOnlyList<MoleculeRenderer> autoFitPeers)
+        {
+            var frame = own;
+            if (autoFitPeers == null) return frame;
+            foreach (var peer in autoFitPeers)
+                if (peer != null && peer.IsLoaded)
+                    frame.Encapsulate(peer.WorldBounds);
+            return frame;
+        }
 
         public static void FitCameraTo(Camera cam, Bounds worldBounds, float padding = 1.15f)
         {

@@ -219,11 +219,23 @@ namespace MolecularViewer
 
             SyncSettings(force: true);
             if (autoFitCameraOnLoad)
-                MoleculeRenderer.FitCameraTo(Camera.main, renderer.WorldBounds);
+                FitCameraOnLoad(renderer);
 #if UNITY_EDITOR
             if (!Application.isPlaying)
                 UnityEditor.SceneView.RepaintAll(); // show the molecule in the Scene view immediately
 #endif
+        }
+
+        /// <summary>Camera auto-fit on load: frame this viewer together with every other active
+        /// viewer that also auto-fits (see <see cref="MoleculeRenderer.AutoFitBounds"/>) — with
+        /// several viewers in a scene the framing is then the same whichever one loads last.</summary>
+        void FitCameraOnLoad(MoleculeRenderer renderer)
+        {
+            var peers = new List<MoleculeRenderer>();
+            foreach (var other in FindObjectsOfType<MoleculeViewerController>())
+                if (other != this && other.autoFitCameraOnLoad && other.Renderer != null)
+                    peers.Add(other.Renderer);
+            MoleculeRenderer.FitCameraTo(Camera.main, MoleculeRenderer.AutoFitBounds(renderer.WorldBounds, peers));
         }
 
         void ApplyTrajectoryFrame(int frame)
