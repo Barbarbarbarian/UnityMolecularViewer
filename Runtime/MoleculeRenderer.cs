@@ -537,14 +537,13 @@ namespace MolecularViewer
             PollSasaBake(); // may land while any mode is active
             if (_mode == RenderMode.Surface) return; // surface is a plain MeshRenderer
             var cam = Camera.main;
-            var rootL2W = _root.localToWorldMatrix;
 
             foreach (var sub in _subunits)
             {
                 if (sub.Atoms == null || sub.Transparent) continue;
                 if (!sub.GameObject.activeInHierarchy) continue;
                 if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
-                RenderSubunit(sub, _impostorOpaque, rootL2W);
+                RenderSubunit(sub, _impostorOpaque, AtomObjectToWorld(sub));
             }
 
             _transparentScratch.Clear();
@@ -553,7 +552,7 @@ namespace MolecularViewer
                 if (sub.Atoms == null || !sub.Transparent) continue;
                 if (!sub.GameObject.activeInHierarchy) continue;
                 if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
-                var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
+                var l2w = AtomObjectToWorld(sub);
                 var worldBounds = TransformBounds(sub.LocalBounds, l2w);
                 float dist = cam != null
                     ? (worldBounds.center - cam.transform.position).sqrMagnitude
@@ -562,18 +561,32 @@ namespace MolecularViewer
             }
             _transparentScratch.Sort((x, y) => y.dist.CompareTo(x.dist)); // far first
             foreach (var (sub, worldBounds, _) in _transparentScratch)
-            {
-                var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
-                sub.Atoms.Render(_impostorTransparent, l2w, worldBounds);
-            }
+                sub.Atoms.Render(_impostorTransparent, AtomObjectToWorld(sub), worldBounds);
         }
 
-        void RenderSubunit(Subunit sub, Material material, Matrix4x4 rootL2W)
+        /// <summary>Object-to-world matrix the atoms of <paramref name="chainId"/> are drawn
+        /// with. By contract the subunit's own <c>localToWorldMatrix</c> — exactly what Unity
+        /// drives that subunit's cartoon mesh with, so the two stay locked together under any
+        /// molecule-root transform. Zero for an unknown chain.</summary>
+        public Matrix4x4 GetAtomObjectToWorld(char chainId)
+        {
+            foreach (var sub in _subunits)
+                if (sub.ChainId == chainId && sub.GameObject != null)
+                    return AtomObjectToWorld(sub);
+            return Matrix4x4.zero;
+        }
+
+        /// <summary>Atom buffers hold subunit-local coordinates and subunits live under the
+        /// molecule root, so the subunit's local-to-world already composes the root. Do NOT
+        /// multiply <c>_root.localToWorldMatrix</c> in front (the original code did): that
+        /// applied every root rotation twice — Inspector X = 30° drew the atoms at 60°, and X
+        /// combined with Y turned them about no recognisable world axis, off their cartoon.</summary>
+        static Matrix4x4 AtomObjectToWorld(Subunit sub) => sub.GameObject.transform.localToWorldMatrix;
+
+        void RenderSubunit(Subunit sub, Material material, Matrix4x4 objectToWorld)
         {
             if (material == null || !sub.Atoms.HasData) return;
-            var l2w = rootL2W * sub.GameObject.transform.localToWorldMatrix;
-            var worldBounds = TransformBounds(sub.LocalBounds, l2w);
-            sub.Atoms.Render(material, l2w, worldBounds);
+            sub.Atoms.Render(material, objectToWorld, TransformBounds(sub.LocalBounds, objectToWorld));
         }
 
         static Bounds TransformBounds(Bounds b, Matrix4x4 m)

@@ -68,4 +68,48 @@ namespace MolecularViewer.Tests
             Object.DestroyImmediate(root); // cascades into subunit children
         }
     }
+
+    public class RootTransformTests
+    {
+        [Test]
+        public void AtomsFollowTheMoleculeRootExactlyOnce()
+        {
+            // regression: draws used root.localToWorld * subunit.localToWorld, but a subunit
+            // already lives under the root — every root rotation was applied twice (Inspector
+            // X = 30° drew the atoms at 60°; X then Y turned them about no recognisable world
+            // axis), so the spheres drifted off their own cartoon mesh once the root moved
+            var root = new GameObject("MoleculeTestRoot");
+            var renderer = new MoleculeRenderer(root.transform, 0.1f);
+            renderer.Load(PdbStructureTests.ParseText(PdbStructureTests.BuildSyntheticPdb()));
+
+            // single axis: the Inspector angle lands once, not doubled
+            root.transform.rotation = Quaternion.Euler(30f, 0f, 0f);
+            float tilt = Vector3.Angle(Vector3.up, renderer.GetAtomObjectToWorld('A').MultiplyVector(Vector3.up));
+            Assert.AreEqual(30f, tilt, 0.01f);
+
+            // combined axes + translation: the draw matrix IS the subunit's transform — the one
+            // Unity drives the cartoon mesh with — hence the molecule root's, once
+            root.transform.SetPositionAndRotation(new Vector3(3f, -2f, 5f), Quaternion.Euler(30f, 40f, 0f));
+            var atomToWorld = renderer.GetAtomObjectToWorld('A');
+            var subunit = renderer.GetSubunit('A').transform;
+            AssertMatrixEqual(subunit.localToWorldMatrix, atomToWorld);
+            var cartoon = subunit.Find("Cartoon");
+            Assert.IsNotNull(cartoon, "chain A has CA atoms, so a ribbon node is expected");
+            AssertMatrixEqual(cartoon.localToWorldMatrix, atomToWorld);
+            AssertMatrixEqual(root.transform.localToWorldMatrix, atomToWorld);
+
+            // and a spinning subunit (SubunitSpin) still composes on top of the rotated root
+            subunit.Rotate(0f, 0f, 25f);
+            AssertMatrixEqual(subunit.localToWorldMatrix, renderer.GetAtomObjectToWorld('A'));
+
+            renderer.Dispose();            // GraphicsBuffers first
+            Object.DestroyImmediate(root); // cascades into subunit children
+        }
+
+        static void AssertMatrixEqual(Matrix4x4 expected, Matrix4x4 actual)
+        {
+            for (int i = 0; i < 16; i++)
+                Assert.AreEqual(expected[i], actual[i], 1e-5f, $"matrix element {i}");
+        }
+    }
 }
