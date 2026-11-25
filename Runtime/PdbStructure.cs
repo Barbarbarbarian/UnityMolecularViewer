@@ -331,8 +331,8 @@ namespace MolecularViewer
                 if (!keepHydrogens && elementSymbol.Equals("H", StringComparison.OrdinalIgnoreCase)) continue;
 
                 char chainId = line.Length > 21 ? line[21] : ' ';
-                int serial = ParseInt(Sub(line, 6, 5));
-                int resSeq = ParseInt(Sub(line, 22, 4));
+                int serial = PdbText.ParseInt(Sub(line, 6, 5));
+                int resSeq = PdbText.ParseInt(Sub(line, 22, 4));
                 float x = ParseFloat(Sub(line, 30, 8));
                 float y = ParseFloat(Sub(line, 38, 8));
                 float z = ParseFloat(Sub(line, 46, 8));
@@ -414,8 +414,8 @@ namespace MolecularViewer
         {
             char chain = line.Length > 19 ? line[19] : ' ';
             char endChain = line.Length > 31 ? line[31] : ' ';
-            int from = ParseInt(Sub(line, 21, 4));
-            int to = ParseInt(Sub(line, 33, 4));
+            int from = PdbText.ParseInt(Sub(line, 21, 4));
+            int to = PdbText.ParseInt(Sub(line, 33, 4));
             if (chain == endChain && from > 0 && to >= from) ranges.Add((chain, from, to, SecondaryStructure.Helix));
         }
 
@@ -424,8 +424,8 @@ namespace MolecularViewer
         {
             char chain = line.Length > 21 ? line[21] : ' ';
             char endChain = line.Length > 32 ? line[32] : ' ';
-            int from = ParseInt(Sub(line, 22, 4));
-            int to = ParseInt(Sub(line, 33, 4));
+            int from = PdbText.ParseInt(Sub(line, 22, 4));
+            int to = PdbText.ParseInt(Sub(line, 33, 4));
             if (chain == endChain && from > 0 && to >= from) ranges.Add((chain, from, to, SecondaryStructure.Sheet));
         }
 
@@ -434,9 +434,6 @@ namespace MolecularViewer
             if (line.Length <= start) return "";
             return line.Substring(start, Math.Min(len, line.Length - start)).Trim();
         }
-
-        static int ParseInt(string s)
-            => int.TryParse(s, out var v) ? v : 0;
 
         static float ParseFloat(string s)
             => float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0f;

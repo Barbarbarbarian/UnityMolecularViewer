@@ -228,7 +228,7 @@ namespace MolecularViewer
 
             string chainStr = Get(row, cols, "auth_asym_id") ?? Get(row, cols, "label_asym_id") ?? "";
             char chainId = chainStr.Length > 0 ? chainStr[0] : ' ';
-            int seq = ParseInt(Get(row, cols, "auth_seq_id") ?? Get(row, cols, "label_seq_id"));
+            int seq = PdbText.ParseInt(Get(row, cols, "auth_seq_id") ?? Get(row, cols, "label_seq_id"));
 
             // entity → subunit naming (polymer entities win over ligands sharing the auth chain)
             var entity = Get(row, cols, "label_entity_id");
@@ -242,7 +242,7 @@ namespace MolecularViewer
                 if (isPolymer || !chainEntity.ContainsKey(chainId)) chainEntity[chainId] = entity;
             }
 
-            int serial = ParseInt(Get(row, cols, "id"));
+            int serial = PdbText.ParseInt(Get(row, cols, "id"));
             pdb.InsertAtom(chainId, comp, seq, serial, atomName, element, new Vector3(x.Value, y.Value, z.Value), isPolymer);
         }
 
@@ -276,7 +276,7 @@ namespace MolecularViewer
         static (char chain, int seq)? ConfRange(string[] row, Dictionary<string, int> cols, string prefix)
         {
             var chainStr = Get(row, cols, prefix + "_auth_asym_id") ?? Get(row, cols, prefix + "_label_asym_id");
-            var seq = ParseInt(Get(row, cols, prefix + "_auth_seq_id") ?? Get(row, cols, prefix + "_label_seq_id"));
+            var seq = PdbText.ParseInt(Get(row, cols, prefix + "_auth_seq_id") ?? Get(row, cols, prefix + "_label_seq_id"));
             if (string.IsNullOrEmpty(chainStr)) return null;
             return (chainStr[0], seq);
         }
@@ -351,8 +351,6 @@ namespace MolecularViewer
         }
 
         static string Truncate(string s, int max) => s.Length <= max ? s : s.Substring(0, max);
-
-        static int ParseInt(string s) => int.TryParse(s, out var v) ? v : 0;
 
         static float? ParseFloat(string s)
             => float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : (float?)null;

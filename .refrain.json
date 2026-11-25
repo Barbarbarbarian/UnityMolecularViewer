@@ -1,0 +1,6 @@
+{
+  "respect_gitignore": true,
+  "ignore": [
+    "Tests/"
+  ]
+}
