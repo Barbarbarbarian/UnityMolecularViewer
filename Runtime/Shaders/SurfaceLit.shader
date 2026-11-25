@@ -29,7 +29,7 @@ Shader "MolecularViewer/SurfaceLit"
             #pragma vertex SurfaceVert
             #pragma fragment Frag
 
-            #include "Packages/com.zbn.moleculeviewer/Runtime/Shaders/SurfaceLitPass.hlsl"
+            #include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/SurfaceLitPass.hlsl"
 
             float4 Frag(Varyings i) : SV_Target
             {
@@ -51,7 +51,7 @@ Shader "MolecularViewer/SurfaceLit"
             #pragma vertex SurfaceVert
             #pragma fragment FragDepth
 
-            #include "Packages/com.zbn.moleculeviewer/Runtime/Shaders/SurfaceLitPass.hlsl"
+            #include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/SurfaceLitPass.hlsl"
 
             void FragDepth(Varyings i) { }
             ENDHLSL

@@ -9,7 +9,7 @@ namespace MolecularViewer.Tests
 {
     public class PdbStructureTests
     {
-        const string FixtureRelPath = "Packages/com.zbn.moleculeviewer/Tests/Editor/Fixtures/one_atom.pdb";
+        const string FixtureRelPath = "Packages/com.cybermaestro.moleculeviewer/Tests/Editor/Fixtures/one_atom.pdb";
 
         [Test]
         public void ParsesOneAtomFixture()

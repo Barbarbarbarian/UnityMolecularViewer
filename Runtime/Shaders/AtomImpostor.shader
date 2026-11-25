@@ -34,7 +34,7 @@ Shader "MolecularViewer/AtomImpostor"
             #pragma vertex ImpostorVert
             #pragma fragment Frag
 
-            #include "Packages/com.zbn.moleculeviewer/Runtime/Shaders/AtomImpostorPass.hlsl"
+            #include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/AtomImpostorPass.hlsl"
 
             float4 Frag(Varyings i) : SV_Target
             {
@@ -57,7 +57,7 @@ Shader "MolecularViewer/AtomImpostor"
             #pragma vertex ImpostorVert
             #pragma fragment FragDepth
 
-            #include "Packages/com.zbn.moleculeviewer/Runtime/Shaders/AtomImpostorPass.hlsl"
+            #include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/AtomImpostorPass.hlsl"
 
             float FragDepth(Varyings i) : SV_Depth
             {

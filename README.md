@@ -1,4 +1,4 @@
-# Molecular Viewer (com.zbn.moleculeviewer)
+# Molecular Viewer (com.cybermaestro.moleculeviewer)
 
 Real-time PDB molecular structure rendering for Unity (URP), built for large
 structures (tested with 38k-atom cryo-EM ATP synthase) with fully batched

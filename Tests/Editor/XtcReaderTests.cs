@@ -8,7 +8,7 @@ namespace MolecularViewer.Tests
 {
     public class XtcReaderTests
     {
-        const string FixturesRel = "Packages/com.zbn.moleculeviewer/Tests/Editor/Fixtures";
+        const string FixturesRel = "Packages/com.cybermaestro.moleculeviewer/Tests/Editor/Fixtures";
 
         string FixturePath(string name)
         {
