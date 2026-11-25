@@ -25,6 +25,7 @@ Shader "MolecularViewer/SurfaceLit"
             ZWrite On
 
             HLSLPROGRAM
+            #pragma target 3.5
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma vertex SurfaceVert
             #pragma fragment Frag
@@ -48,6 +49,7 @@ Shader "MolecularViewer/SurfaceLit"
             ColorMask 0
 
             HLSLPROGRAM
+            #pragma target 3.5
             #pragma vertex SurfaceVert
             #pragma fragment FragDepth
 

@@ -28,6 +28,7 @@ Shader "MolecularViewer/SurfaceLitTransparent"
             Blend SrcAlpha OneMinusSrcAlpha
 
             HLSLPROGRAM
+            #pragma target 3.5
             #pragma vertex SurfaceVert
             #pragma fragment Frag
 

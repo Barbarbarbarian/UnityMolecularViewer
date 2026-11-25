@@ -216,4 +216,108 @@ namespace MolecularViewer.Tests
             UnityEngine.Object.DestroyImmediate(mesh);
         }
     }
+
+    public class SurfaceBurialTests
+    {
+        static Mesh BuildLatticeSurface(out PdbStructure pdb)
+        {
+            var sb = new System.Text.StringBuilder();
+            int serial = 1;
+            for (int x = 0; x < 3; x++)
+                for (int y = 0; y < 3; y++)
+                    for (int z = 0; z < 3; z++)
+                        sb.AppendLine(PdbStructureTests.AtomLine("ATOM  ", serial++, " CA ", "GLY", 'A', serial,
+                            new Vector3(x * 2.5f, y * 2.5f, z * 2.5f), " C"));
+            pdb = PdbStructureTests.ParseText(sb.ToString());
+            var result = MolecularSurfaceBuilder.Build(pdb, 0.1f, new SurfaceBuildParams { CellSize = 0.5f });
+            return MolecularSurfaceBuilder.CreateMesh(result, "burial_test_surface");
+        }
+
+        [Test]
+        public void SurfaceTakesTheBurialOfItsNearestAtom()
+        {
+            // SASA burial AO used to live in the atom buffers only, so in Surface mode the toggle
+            // did nothing. Each surface vertex now takes the burial of its nearest atom; the
+            // factor reaches the shader through a lookup texture, so the surface mesh asset is
+            // never replaced or modified.
+            PdbStructure pdb;
+            var asset = BuildLatticeSurface(out pdb);
+            var access = MoleculeRenderer.ComputeAccessibility(pdb);
+            float minAccess = 1f, maxAccess = 0f;
+            foreach (var a in access)
+            {
+                minAccess = Mathf.Min(minAccess, a);
+                maxAccess = Mathf.Max(maxAccess, a);
+            }
+            Assert.Greater(maxAccess - minAccess, 0.1f, "the fixture needs both exposed and buried atoms");
+            var baseColors = asset.colors32;
+
+            var root = new GameObject("MoleculeTestRoot");
+            var renderer = new MoleculeRenderer(root.transform, 0.1f);
+            renderer.Load(pdb);
+            renderer.SetSurfaceMesh(asset);
+            var filter = root.transform.Find("Surface").GetComponent<MeshFilter>();
+
+            // a viewer that does not show the surface never starts the lookup
+            renderer.SasaAO = true;
+            for (int i = 0; i < 20; i++) renderer.UpdateRender();
+            Assert.IsNull(renderer.SurfaceBurial, "not in Surface mode: no surface burial work");
+
+            renderer.Mode = MoleculeRenderer.RenderMode.Surface; // UpdateRender pumps background work in this mode
+            Pump(renderer, () => renderer.SurfaceBurial != null);
+            var burial = renderer.SurfaceBurial;
+            Assert.IsNotNull(burial, "the lookup must land");
+            Assert.AreSame(asset, filter.sharedMesh, "the asset itself stays the drawn mesh");
+            Assert.AreEqual(asset.vertexCount, burial.Count, "every vertex carries a factor");
+
+            var nearest = MoleculeRenderer.ComputeNearestAtoms(asset.vertices, pdb.BuildPosRadius(0.1f), 0.45f);
+            int darkened = 0;
+            for (int i = 0; i < burial.Count; i++)
+            {
+                float expected = nearest[i] >= 0 ? 1f - renderer.SasaStrength * (1f - access[nearest[i]]) : 1f;
+                Assert.AreEqual(expected, burial[i], 1e-5f, $"vertex {i}");
+                if (expected < 0.99f) darkened++;
+            }
+            Assert.Greater(darkened, 0, "some vertices must be darkened");
+            CollectionAssert.AreEqual(baseColors, asset.colors32, "the asset's vertex colors are never modified");
+
+            renderer.SasaStrength = 0f; // recolors from the cached lookup, no new lookup needed
+            for (int i = 0; i < renderer.SurfaceBurial.Count; i++) Assert.AreEqual(1f, renderer.SurfaceBurial[i], 1e-6f, $"strength 0: vertex {i} is unshaded");
+
+            renderer.SasaAO = false;
+            Assert.IsNull(renderer.SurfaceBurial, "SASA AO off: no burial data");
+            Assert.AreSame(asset, filter.sharedMesh);
+
+            renderer.Dispose();
+            UnityEngine.Object.DestroyImmediate(root);
+            UnityEngine.Object.DestroyImmediate(asset);
+        }
+
+        [Test]
+        public void NearestAtomLookupFindsTheClosestCentreOrNothing()
+        {
+            var atoms = new[]
+            {
+                new Vector4(0f, 0f, 0f, 0.17f), new Vector4(1f, 0f, 0f, 0.17f), new Vector4(0f, 5f, 0f, 0.17f),
+            };
+            var points = new[] { new Vector3(0.3f, 0f, 0f), new Vector3(0.9f, 0f, 0f), new Vector3(10f, 10f, 10f) };
+            var nearest = MoleculeRenderer.ComputeNearestAtoms(points, atoms, 0.5f);
+
+            Assert.AreEqual(0, nearest[0]);
+            Assert.AreEqual(1, nearest[1]);
+            Assert.AreEqual(-1, nearest[2], "outside the search radius: no atom");
+            Assert.AreEqual(3, nearest.Length);
+        }
+
+        /// <summary>Drive UpdateRender until <paramref name="done"/> holds — the nearest-atom
+        /// lookup runs on a worker thread and is adopted on the next pump.</summary>
+        static void Pump(MoleculeRenderer renderer, System.Func<bool> done)
+        {
+            for (int i = 0; i < 5000 && !done(); i++)
+            {
+                renderer.UpdateRender();
+                System.Threading.Thread.Sleep(1);
+            }
+        }
+    }
 }

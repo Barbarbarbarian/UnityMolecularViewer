@@ -63,6 +63,14 @@ namespace MolecularViewer
         readonly List<(GameObject go, Material material, int chainIndex)> _cartoonParts =
             new List<(GameObject, Material, int)>();
         GameObject _surfaceObject;
+        Mesh _surfaceMeshAsset;      // the assigned asset — only its vertex positions are read, it is never modified
+        int[] _surfaceNearestAtom;   // per surface vertex: index into PdbStructure.Atoms (-1 = no atom within reach)
+        Task<(int generation, int[] nearest)> _surfaceNearestTask; // background lookup for the current surface
+        int _surfaceGeneration;       // bumped when the surface or structure changes — discards stale lookups
+        float[] _surfaceBurial;      // per surface vertex: color multiplier from SASA burial AO (1 = exposed)
+        Texture2D _burialTexture;    // the same, one byte per vertex, indexed by vertex id in the surface shader
+        readonly MaterialPropertyBlock _surfaceProps = new MaterialPropertyBlock();
+        const int BurialTextureWidth = 1024;
         readonly List<Material> _ownedMaterials = new List<Material>();
         Material _impostorOpaque;
         Material _impostorTransparent;
@@ -289,7 +297,19 @@ namespace MolecularViewer
                 _surfaceObject = null;
             }
             DestroyObject(_root.Find("Surface")?.gameObject); // stale rebuild leftover
+            ReleaseSurfaceBurial();
+            _surfaceNearestAtom = null;
+            _surfaceNearestTask = null;
+            _surfaceGeneration++;
+            _surfaceMeshAsset = mesh;
             if (mesh == null || _pdb == null) return;
+
+            if (!mesh.isReadable)
+            {
+                // the nearest-atom lookup needs the CPU-side vertex positions
+                Debug.LogWarning("[MolecularViewer] Surface mesh is not readable — SASA burial AO is disabled for it "
+                                 + "(enable Read/Write on the mesh asset).");
+            }
 
             _surfaceObject = new GameObject("Surface");
             _surfaceObject.transform.SetParent(_root, false);
@@ -302,6 +322,7 @@ namespace MolecularViewer
             material.SetFloat("_Alpha", _surfaceAlpha);
             renderer.sharedMaterial = material;
             _surfaceObject.SetActive(_mode == RenderMode.Surface && IsLoaded);
+            if (IsLoaded) ApplySurfaceBurial();
         }
 
         /// <summary>Per-chain opacity: chains named in <paramref name="opaqueChainIds"/> stay
@@ -540,6 +561,7 @@ namespace MolecularViewer
         {
             if (!IsLoaded) return;
             PollSasaBake(); // may land while any mode is active
+            PollSurfaceBurial();
             if (_mode == RenderMode.Surface) return; // surface is a plain MeshRenderer
             var cam = Camera.main;
 
@@ -657,6 +679,7 @@ namespace MolecularViewer
                 go.SetActive(cartoonOn);
             }
             if (_surfaceObject != null) _surfaceObject.SetActive(_mode == RenderMode.Surface);
+            ApplySurfaceBurial(); // entering Surface mode with SASA AO on starts the lookup here
         }
 
         void ApplyColors()
@@ -689,6 +712,169 @@ namespace MolecularViewer
                 sub.Atoms.SetColors(colors);
             }
             ApplyCartoonSurface();
+            ApplySurfaceBurial();
+        }
+
+        /// <summary>SASA burial AO on the molecular surface: each vertex takes the burial of its
+        /// nearest atom (factor = 1 − strength × (1 − accessibility)), so pockets, clefts and
+        /// buried interfaces darken while the exposed outline keeps its color. The factors travel
+        /// to the surface shader as a small lookup texture indexed by vertex id — the surface
+        /// mesh asset is neither copied nor modified (writing vertex colors back into a 340k-vertex
+        /// mesh copy cost 4.6 s on the main thread, every time).</summary>
+        void ApplySurfaceBurial()
+        {
+            if (_surfaceObject == null || _surfaceMeshAsset == null || _pdb == null) return;
+            var surfaceRenderer = _surfaceObject.GetComponent<MeshRenderer>();
+            // only a viewer that actually shows the surface pays for the lookup
+            bool active = _sasaAO && _mode == RenderMode.Surface
+                          && _surfaceMeshAsset.isReadable && _accessibility.Length == _pdb.Atoms.Count;
+            if (!active)
+            {
+                if (_surfaceBurial != null) ReleaseSurfaceBurial();
+                _surfaceProps.SetFloat("_BurialOn", 0f);
+                surfaceRenderer.SetPropertyBlock(_surfaceProps);
+                return;
+            }
+
+            if (_surfaceNearestAtom == null)
+            {
+                if (_surfaceNearestTask == null)
+                {
+                    // ~1.4 s of pure array math for a 340k-vertex surface — too long for a
+                    // frame, so it runs off the main thread; the mesh lives in molecule-local
+                    // scene units, the space BuildPosRadius emits
+                    var vertices = _surfaceMeshAsset.vertices;
+                    var atoms = _pdb.BuildPosRadius(_scale);
+                    float reach = SurfaceAtomReachAngstrom * _scale;
+                    int generation = _surfaceGeneration;
+                    _surfaceNearestTask = Task.Run(() => (generation, ComputeNearestAtoms(vertices, atoms, reach)));
+                }
+                return; // unshaded until the lookup lands (PollSurfaceBurial applies it)
+            }
+            UploadSurfaceBurial();
+        }
+
+        /// <summary>Fold the per-atom accessibility into per-vertex factors and push them to the
+        /// surface shader as a lookup texture.</summary>
+        void UploadSurfaceBurial()
+        {
+            if (_surfaceBurial == null || _surfaceBurial.Length != _surfaceNearestAtom.Length)
+                _surfaceBurial = new float[_surfaceNearestAtom.Length];
+            int rows = (_surfaceBurial.Length + BurialTextureWidth - 1) / BurialTextureWidth;
+            if (_burialTexture == null || _burialTexture.height < rows)
+            {
+                DestroyObject(_burialTexture);
+                _burialTexture = new Texture2D(BurialTextureWidth, rows, TextureFormat.R8, false, false)
+                {
+                    name = "SurfaceBurialAO",
+                    hideFlags = HideFlags.DontSave,
+                    filterMode = FilterMode.Point, // exact per-vertex lookups, never filtered
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+            }
+            var data = new byte[_burialTexture.width * _burialTexture.height]; // zero-padded past the last vertex
+            for (int i = 0; i < _surfaceBurial.Length; i++)
+            {
+                int atom = _surfaceNearestAtom[i];
+                float factor = atom >= 0 ? 1f - _sasaStrength * (1f - _accessibility[atom]) : 1f;
+                _surfaceBurial[i] = factor;
+                data[i] = (byte)(factor * 255f + 0.5f);
+            }
+            _burialTexture.LoadRawTextureData(data);
+            _burialTexture.Apply(false, false);
+
+            var surfaceRenderer = _surfaceObject.GetComponent<MeshRenderer>();
+            _surfaceProps.SetFloat("_BurialOn", 1f);
+            _surfaceProps.SetTexture("_BurialTex", _burialTexture);
+            // the shader needs the layout to turn a vertex id into a texel; *_TexelSize is not
+            // auto-filled for a property-block texture
+            _surfaceProps.SetVector("_BurialTexSize", new Vector4(1f / _burialTexture.width, 1f / _burialTexture.height, _burialTexture.width, _burialTexture.height));
+            surfaceRenderer.SetPropertyBlock(_surfaceProps);
+        }
+
+        /// <summary>Per-vertex color multiplier of the surface's SASA burial AO (1 = exposed);
+        /// null while the feature is off or the background lookup has not landed yet.</summary>
+        public IReadOnlyList<float> SurfaceBurial => _surfaceBurial;
+
+        void ReleaseSurfaceBurial()
+        {
+            DestroyObject(_burialTexture);
+            _burialTexture = null;
+            _surfaceBurial = null;
+        }
+
+        /// <summary>Adopt a finished background nearest-atom lookup (main thread, from UpdateRender).
+        /// A lookup superseded by a newer surface or structure is discarded.</summary>
+        void PollSurfaceBurial()
+        {
+            if (_surfaceNearestTask == null || !_surfaceNearestTask.IsCompleted) return;
+            var task = _surfaceNearestTask;
+            _surfaceNearestTask = null;
+            if (task.IsFaulted)
+            {
+                Debug.LogError($"[MolecularViewer] Surface nearest-atom lookup failed: {task.Exception?.GetBaseException()?.Message}");
+                return;
+            }
+            var (generation, nearest) = task.Result;
+            if (generation != _surfaceGeneration || _surfaceMeshAsset == null) return;
+            _surfaceNearestAtom = nearest;
+            ApplySurfaceBurial();
+        }
+
+        /// <summary>How far (Å) a surface vertex can be from the centre of the atom it belongs to:
+        /// vdW radius + probe ≈ 3.1 Å, plus slack for the smoothed iso-surface.</summary>
+        const float SurfaceAtomReachAngstrom = 4.5f;
+
+        /// <summary>Index of the closest atom centre for each point, or −1 when no atom lies within
+        /// <paramref name="searchRadius"/>. Uniform grid over the atom centres; all inputs share
+        /// one space. The per-point loop is parallel (read-only inputs) — this is seconds of work
+        /// for a large surface, so callers handling big meshes run it on a worker thread.</summary>
+        public static int[] ComputeNearestAtoms(IList<Vector3> points, Vector4[] atomPosRadius, float searchRadius)
+        {
+            var nearest = new int[points.Count];
+            int n = atomPosRadius.Length;
+            if (n == 0 || searchRadius <= 0f)
+            {
+                Array.Fill(nearest, -1);
+                return nearest;
+            }
+
+            var grid = new Dictionary<(int, int, int), List<int>>(n);
+            for (int i = 0; i < n; i++)
+            {
+                var p = atomPosRadius[i];
+                var key = ((int)Mathf.Floor(p.x / searchRadius), (int)Mathf.Floor(p.y / searchRadius), (int)Mathf.Floor(p.z / searchRadius));
+                if (!grid.TryGetValue(key, out var list)) grid[key] = list = new List<int>(8);
+                list.Add(i);
+            }
+
+            float reach2 = searchRadius * searchRadius;
+            Parallel.For(0, points.Count, v =>
+            {
+                var p = points[v];
+                int cx = (int)Mathf.Floor(p.x / searchRadius), cy = (int)Mathf.Floor(p.y / searchRadius), cz = (int)Mathf.Floor(p.z / searchRadius);
+                int best = -1;
+                float best2 = reach2;
+                for (int dz = -1; dz <= 1; dz++)
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (!grid.TryGetValue((cx + dx, cy + dy, cz + dz), out var list)) continue;
+                            foreach (int i in list)
+                            {
+                                var q = atomPosRadius[i];
+                                float ddx = q.x - p.x, ddy = q.y - p.y, ddz = q.z - p.z;
+                                float d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                                if (d2 < best2)
+                                {
+                                    best2 = d2;
+                                    best = i;
+                                }
+                            }
+                        }
+                nearest[v] = best;
+            });
+            return nearest;
         }
 
         void ApplyCartoonSurface()
@@ -786,6 +972,11 @@ namespace MolecularViewer
             _cartoonParts.Clear();
             DestroyObject(_surfaceObject);
             _surfaceObject = null;
+            ReleaseSurfaceBurial();
+            _surfaceMeshAsset = null;
+            _surfaceNearestAtom = null;
+            _surfaceNearestTask = null; // a running lookup is orphaned; its result is discarded via the generation
+            _surfaceGeneration++;
             foreach (var m in _ownedMaterials)
                 DestroyObject(m);
             _ownedMaterials.Clear();

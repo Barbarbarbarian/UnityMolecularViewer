@@ -56,17 +56,24 @@ namespace MolecularViewer
         [Range(1, 60)] public int trajectoryFps = 15;
         public bool trajectoryPlaying = true;
 
-        [Header("Ambient Occlusion")]
-        [Tooltip("URP SSAO radius in world units — written to the SSAO feature in the URP renderer assets (persists)")]
+        [Header("SSAO (URP Renderer Feature: screen-space crevices on opaque geometry)")]
+        [Tooltip("SSAO radius in world units — written to the SSAO feature in the URP renderer assets (persists). "
+                 + "Applies to OPAQUE geometry only: Shell Alpha below 1 puts atoms and ribbons on the transparent "
+                 + "path, which SSAO skips. ~0.3 suits atoms; the smooth molecular surface needs ~1–2.")]
         public float ssaoRadius = 0.35f;
-        [Tooltip("URP SSAO darkening strength")]
+        [Tooltip("SSAO darkening strength (0 = off)")]
         [Range(0f, 4f)] public float ssaoIntensity = 0.5f;
-        [Tooltip("SASA burial AO (Shrake-Rupley): darkens atoms a water probe cannot reach. "
-                 + "Handles pockets/channels and transfers across molecules — URP SSAO handles crevice shading.")]
+
+        [Header("Burial AO (SASA: atoms + molecular surface)")]
+        [Tooltip("Shrake-Rupley burial AO: darkens atoms AND the molecular surface where a water probe cannot "
+                 + "reach — pockets, clefts and buried interfaces go dark, the exposed outline keeps its color. "
+                 + "Baked per atom, so it does not depend on the camera. Ribbons are not affected. "
+                 + "Complements SSAO, which shades crevices on screen.")]
         public bool sasaAO = false;
         [Tooltip("SASA: water probe radius (Å). 1.4 ≈ water, the standard")]
         public float sasaProbeRadius = 1.4f;
-        [Tooltip("SASA: how strongly fully-buried atoms darken (recolors instantly, no rebake)")]
+        [Tooltip("SASA: how strongly fully-buried atoms — and the surface vertices nearest to them — darken "
+                 + "(recolors instantly, no rebake)")]
         [Range(0f, 1f)] public float sasaStrength = 0.35f;
 
         [Tooltip("Per-subunit display overrides (chain id → mode/alpha). Populated from " +

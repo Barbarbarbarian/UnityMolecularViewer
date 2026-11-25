@@ -30,17 +30,23 @@ drawing: **1-3 draw calls for the whole molecule**.
   (alpha/beta) to reveal the γ rotor shaft. Atoms are split into opaque and
   transparent buffer partitions: solid payload writes depth first, the faded
   shell blends over it with correct occlusion and **no CPU sorting**.
-- **Ambient occlusion** — designed for URP's SSAO renderer feature (Source =
-  Depth; the impostors write per-pixel sphere depth through their DepthOnly
-  pass). Optionally, **SASA burial AO** (Shrake-Rupley solvent accessibility)
-  darkens atoms a water probe cannot reach — pockets and channels resolve
-  correctly and thresholds transfer between molecules, which a raw neighbor
-  count cannot do. Both are tunable on the controller Inspector: *SSAO Radius*
-  (world units) and *SSAO Intensity* are pushed into the URP renderer assets
-  live (editor and play mode, persisted); SASA exposes *Probe Radius* (1.4 Å =
-  water; rebake is async for large structures) and *Strength* (recolors
-  instantly). Cuts of the two are complementary: SSAO shades view-dependent
-  crevices, SASA bakes the stable burial cue.
+- **Ambient occlusion** — two complementary sources, both tunable on the controller
+  Inspector:
+  - *SSAO* — URP's SSAO renderer feature. The package's shaders sample its occlusion
+    texture, so atoms, ribbons and the surface pick it up like any other URP
+    geometry. *SSAO Radius* (world units) and *SSAO Intensity* are pushed into the
+    URP renderer assets live (editor and play mode, persisted). It is screen-space
+    and opaque-only: anything faded (Shell Alpha below 1) leaves the depth prepass
+    and is skipped. ~0.3 suits atoms; the smooth molecular surface needs ~1–2.
+  - *SASA burial AO* — Shrake-Rupley solvent accessibility, baked per atom (pockets
+    and channels resolve correctly and thresholds transfer between molecules, which
+    a raw neighbor count cannot do). Darkens buried atoms and — through their
+    nearest atoms — the molecular surface, so pockets, clefts and buried interfaces
+    go dark in Surface mode too. *Probe Radius* (1.4 Å = water; rebake is async for
+    large structures) and *Strength* (recolors instantly). The per-vertex factor reaches
+    the surface shader as a small lookup texture — the surface mesh asset is neither
+    copied nor modified, and the lookup runs on a worker thread. Ribbons are not
+    affected (URP Lit has no vertex colors).
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
 - **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of
@@ -102,7 +108,8 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
 ## Requirements & notes
 
 - Unity 2022.3, URP 14. The impostor shaders need `#pragma target 4.5`
-  (structured buffers) — no support for GLES2.
+  (structured buffers) and the surface shaders `3.5` (vertex-id texture lookups)
+  — no support for GLES2.
 - mmCIF notes: chain identity uses `auth_asym_id` (matches legacy PDB chains);
   subunit names come from `_entity.pdbx_description` (loop **or** key-value form);
   only the first `pdbx_PDB_model_num` of NMR ensembles is loaded.
