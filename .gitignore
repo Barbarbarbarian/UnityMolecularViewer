@@ -1,0 +1,6 @@
+# Unity-generated, never relevant inside a package repo
+.vs/
+*.user
+*.sln
+*.csproj
+obj/
