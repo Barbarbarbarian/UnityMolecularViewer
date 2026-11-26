@@ -1,8 +1,14 @@
 # Molecular Viewer (com.cybermaestro.moleculeviewer)
 
+<p align="center">
+  <img src="Documentation~/hero.png" alt="ATP synthase in the three representations side by side: molecular surface, cartoon and space-fill" width="100%">
+</p>
+
 Real-time PDB molecular structure rendering for Unity (URP), built for large
 structures (tested with 38k-atom cryo-EM ATP synthase) with fully batched
-drawing: **1-3 draw calls for the whole molecule**.
+drawing: **1-3 draw calls for the whole molecule**. Above: one structure in all
+three representations — molecular surface, cartoon and space-fill — lit by a
+single set of scene lights (*Scene lighting*, below).
 
 ## Features
 
@@ -51,6 +57,16 @@ drawing: **1-3 draw calls for the whole molecule**.
     the surface shader as a small lookup texture — the surface mesh asset is neither
     copied nor modified, and the lookup runs on a worker thread. Ribbons are not
     affected (URP Lit has no vertex colors).
+- **Scene lighting** — all three representations take the scene's lighting like
+  any other geometry: the key light (the scene's sun, shaded close to Lambert),
+  every additional per-pixel light — directional, point or spot, with its
+  distance and spot attenuation — and the ambient / light-probe gradient, one to
+  one. Light the viewer once and surface, ribbons and atoms agree; the hero image
+  is a warm key, a cool fill and a back rim over a deep-green gradient skybox,
+  plus a scene post-processing volume (ACES tonemapping, a touch of bloom, a
+  faint vignette). Not taken: cast or received shadows on atoms and the surface, light cookies,
+  reflection probes; on the Forward+ rendering path only the key light reaches
+  atoms and surface.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
 - **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of
@@ -120,9 +136,9 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
 - mmCIF notes: chain identity uses `auth_asym_id` (matches legacy PDB chains);
   subunit names come from `_entity.pdbx_description` (loop **or** key-value form);
   only the first `pdbx_PDB_model_num` of NMR ensembles is loaded.
-- Atom impostors do **not** cast shadows (convention in molecular viewers);
-  cartoon meshes cast; the surface mesh neither casts nor receives (shadow acne
-  at atomic-scale bumps — AO carries the depth cueing).
+- Atom impostors cast no shadows and receive none (convention in molecular
+  viewers); cartoon meshes do both; the surface mesh neither casts nor receives
+  (shadow acne at atomic-scale bumps — AO carries the depth cueing).
 - For **builds**, add the Molecular Viewer shaders to *Project Settings >
   Graphics > Always Included Shaders* (Shader.Find at runtime).
 - Cartoon uses polymer backbone (CA/O) only; ligand atoms (HETATM) appear in

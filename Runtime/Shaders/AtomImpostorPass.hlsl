@@ -4,7 +4,8 @@
 // bounding box of its sphere's visible silhouette (AtomImpostorQuad.hlsl); the
 // fragment stage ray-intersects the true sphere and outputs per-pixel depth
 // (SV_Depth) so spheres inter-occlude exactly and act as proper occluders for
-// SSAO (Depth source) and scene depth.
+// SSAO (Depth source) and scene depth, and shades the hit with the scene's
+// lighting — key light, additional per-pixel lights, light-probe ambient.
 
 #ifndef MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
 #define MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
@@ -111,25 +112,48 @@ void ImpostorHit(Varyings i, out float3 hitWS, out float3 nWS, out float depth)
     nWS = normalize(mul((float3x3)UNITY_MATRIX_I_V, nVS));
 }
 
+// What one light leaves on the sphere: diffuse (already wrapped or clamped by the
+// caller, so it arrives as a factor) and a Blinn highlight.
+float3 ImpostorLit(float3 albedo, float3 nWS, float3 viewWS, float3 lightDir, float3 lightColor, float diffuse)
+{
+    float specular = pow(saturate(dot(nWS, normalize(lightDir + viewWS))), 40.0) * _SpecularStrength;
+    return albedo * diffuse * lightColor + specular * lightColor;
+}
+
 float4 ImpostorShade(Varyings i)
 {
     float3 hitWS, nWS; float depth;
     ImpostorHit(i, hitWS, nWS, depth);
 
     float3 viewWS = normalize(_WorldSpaceCameraPos - hitWS);
+
+    // The scene's lighting, taken the way the other representations take it. The key
+    // light (the scene's sun) honours its culling mask like Lit does and is shaded
+    // close to Lambert — a tenth of wrap keeps the terminator from going hard; every
+    // additional per-pixel light — directional, point or spot, with its distance
+    // attenuation — hits at full Lambert contrast.
+    // A plain loop rather than URP's LIGHT_LOOP_BEGIN: that macro needs an `inputData`
+    // struct in scope under Forward+. There GetAdditionalLightsCount() is 0 and the
+    // loop simply does not run.
     Light mainLight = GetMainLight();
     float3 lightDir = normalize(mainLight.direction);
-    float3 lightColor = mainLight.color;
+    float diffuse = saturate(dot(nWS, lightDir)) * 0.9 + 0.1;
+    float3 direct = ImpostorLit(i.color.rgb, nWS, viewWS, lightDir,
+                                mainLight.color * mainLight.distanceAttenuation, diffuse);
 
-    float diffuse = saturate(dot(nWS, lightDir)) * 0.75 + 0.25; // wrapped, keeps dark side readable
-    float3 halfDir = normalize(lightDir + viewWS);
-    float specular = pow(saturate(dot(nWS, halfDir)), 40.0) * _SpecularStrength;
-    float rim = pow(1.0 - saturate(dot(nWS, viewWS)), 2.5) * _RimStrength;
+    int lightCount = GetAdditionalLightsCount();
+    for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex)
+    {
+        Light light = GetAdditionalPerObjectLight(GetPerObjectLightIndex(lightIndex), hitWS);
+        float ndl = saturate(dot(nWS, light.direction));
+        direct += ImpostorLit(i.color.rgb, nWS, viewWS, light.direction,
+                              light.color * light.distanceAttenuation, ndl);
+    }
 
-    float3 direct = i.color.rgb * diffuse * lightColor
-                  + specular * lightColor;
-    float3 ambient = i.color.rgb * (rim + 0.18); // fixed ambient floor
-
+    // ambient: the scene's light-probe gradient, one to one — sky above, ground below —
+    // over a floor that keeps the underside readable, plus a rim lift on the silhouette
+    float3 rim = _RimStrength * pow(1.0 - saturate(dot(nWS, viewWS)), 2.5);
+    float3 ambient = i.color.rgb * (0.06 + SampleSH(nWS) + rim);
     // URP SSAO publishes a global occlusion texture + the _SCREEN_SPACE_OCCLUSION
     // keyword; split like Lit does — ambient/GI occluded fully, direct light
     // scaled by the SSAO Direct Lighting Strength slider. No-op (factors = 1)

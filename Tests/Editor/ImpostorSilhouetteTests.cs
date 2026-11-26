@@ -128,12 +128,13 @@ namespace MolecularViewer.Tests
                 Object.DestroyImmediate(material);
             }
 
-            // the ambient floor alone keeps every hit above black
+            // the ambient floor alone keeps every hit above black. No light data is set
+            // up for a direct command-buffer draw, so stay well clear of it.
             var lit = new bool[pixels.Length];
             for (int i = 0; i < pixels.Length; i++)
             {
                 Color32 p = pixels[i];
-                lit[i] = p.r > 32 || p.g > 32 || p.b > 32;
+                lit[i] = p.r > 8 || p.g > 8 || p.b > 8;
             }
             return lit;
         }
