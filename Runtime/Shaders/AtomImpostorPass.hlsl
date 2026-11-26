@@ -1,9 +1,10 @@
 // Molecular Viewer — shared impostor core for opaque/transparent atom shaders.
 //
-// Each atom is a camera-facing view-space quad expanded from SV_VertexID;
-// the fragment stage ray-intersects the true sphere and outputs per-pixel
-// depth (SV_Depth) so spheres inter-occlude exactly and act as proper
-// occluders for SSAO (Depth source) and scene depth.
+// Each atom is a camera-facing view-space quad expanded from SV_VertexID to the
+// bounding box of its sphere's visible silhouette (AtomImpostorQuad.hlsl); the
+// fragment stage ray-intersects the true sphere and outputs per-pixel depth
+// (SV_Depth) so spheres inter-occlude exactly and act as proper occluders for
+// SSAO (Depth source) and scene depth.
 
 #ifndef MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
 #define MOLECULARVIEWER_ATOM_IMPOSTOR_INCLUDED
@@ -11,6 +12,7 @@
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/AmbientOcclusion.hlsl"
+#include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/AtomImpostorQuad.hlsl"
 
 StructuredBuffer<float4> _AtomPosRadius; // xyz = molecule-local position (scene units), w = radius
 StructuredBuffer<float4> _AtomColor;     // rgb = CPK/chain color, a = per-chain alpha
@@ -60,7 +62,14 @@ struct Varyings
                 float3 worldPos = mul(_ObjectToWorld, float4(atom.xyz, 1.0)).xyz;
                 float3 centerVS = mul(UNITY_MATRIX_V, float4(worldPos, 1.0)).xyz;
                 float radius = atom.w * _RadiusScale;
-                float3 posVS = centerVS + float3(kCorners[id % 6u] * (radius * 1.02), 0.0);
+
+                // quad plane: the center's own depth, but never nearer than the near clip
+                // plane — a quad behind it is clipped away wholesale and the atom pops out
+                float depth = max(-centerVS.z, _ProjectionParams.y * 1.05);
+                // half-extent of the visible region at that depth; the Y entry is negative
+                // when the projection is flipped for rendering into a texture
+                float2 reach = depth / abs(float2(UNITY_MATRIX_P[0][0], UNITY_MATRIX_P[1][1]));
+                float3 posVS = ImpostorQuadCorner(centerVS, radius, depth, reach, kCorners[id % 6u]);
 
                 o.positionCS = mul(UNITY_MATRIX_P, float4(posVS, 1.0));
                 o.posVS = posVS;

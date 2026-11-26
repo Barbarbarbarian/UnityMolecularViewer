@@ -15,7 +15,11 @@ drawing: **1-3 draw calls for the whole molecule**.
 - **Spacefill** — van-der-Waals spheres as ray-cast impostors: one
   `Graphics.RenderPrimitives` call for all atoms, mathematically perfect sphere
   silhouettes at any zoom, per-pixel depth so spheres inter-occlude correctly
-  (and act as occluders for SSAO via the DepthOnly pass).
+  (and act as occluders for SSAO via the DepthOnly pass). Each sphere's quad is sized
+  to the exact bounding box of its visible silhouette — cut to the screen, and empty
+  for atoms the camera cannot see — so atoms stay round right up against the camera
+  (a fixed-size billboard is cut flat closer than ~5 radii) without off-screen
+  overdraw when the camera sits inside the molecule.
 - **Cartoon** — secondary-structure ribbons: Catmull-Rom spline through the CA
   trace, helix ribbon / sheet arrow (C-terminal taper) / coil tube profiles
   oriented by the carbonyl-O peptide-plane direction. One static mesh per chain,
@@ -99,6 +103,10 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
 - *Frame Structure* button (controller Inspector): frames this viewer together
   with every other loaded viewer in the scene. Framing is manual by design —
   loading and rebuilds never move the camera.
+- Generated nodes carry `HideFlags.DontSave` (never serialized into the
+  scene), so `Object.FindObjectsOfType` will not see them — drive the
+  hierarchy through the controller API (`GetSubunit`, `Renderer`) or walk it
+  from the scene root; `Resources.FindObjectsOfTypeAll` does see them.
 - Names come from the PDB COMPND records ("ATP SYNTHASE SUBUNIT ALPHA, …" →
   `alpha_A`); chains without a COMPND name fall back to `chain_X`.
 - The molecular surface is a single fused mesh — it renders in Surface mode but
@@ -119,6 +127,9 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
   Graphics > Always Included Shaders* (Shader.Find at runtime).
 - Cartoon uses polymer backbone (CA/O) only; ligand atoms (HETATM) appear in
   spacefill mode and are hidden in cartoon/surface modes.
+- An atom vanishes only once the camera is inside its sphere (its front surface
+  is then behind the camera). Up to that point the silhouette stays whole, even
+  with the atom's centre nearer than the camera's near clip plane.
 - Element-CPK vertex colors on the molecular surface mottle at high atom density
   (neighboring vertices alternate C/O/N) — chain colors read much cleaner; both
   are supported at generation time.
@@ -141,12 +152,21 @@ viewer.SasaAO = true;          // burial AO (Shrake-Rupley, probe 1.4 Å by defa
 
 ## Tests
 
-28 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
+49 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
 mapping, element fallback, centering/scaling), mmCIF parsing (synthetic,
 real 1CRN/AlphaFold fixtures, **6J5J.cif ↔ 6J5J.pdb cross-validation**,
 loader auto-detection), **XTC trajectory decoding** (real cobrotoxin fixture:
 all frames decode, atoms move between frames, topology↔trajectory serial
-mapping), cartoon mesh validity, chain alphas, baked AO, subunit hierarchy,
-and surface building (mesh validity, finiteness, **winding consistency on a
-convex blob**, color smoothing).
+mapping), cartoon mesh validity, chain alphas, SASA burial AO (accessibility
+factors, surface burial), subunit hierarchy (names, root transform, radii and
+bounds under scale, manual framing), chain FASTA export and residue
+highlighting, surface building (mesh validity, finiteness, **winding
+consistency on a convex blob**, color smoothing), and the **atom impostor
+geometry on the GPU** (skipped without a graphics device): the quad-sizing
+function runs in a compute kernel and must match a brute-force reference both
+ways — never smaller than the visible silhouette, never larger than it beyond
+documented slack — over structured and 200 randomized placements around the
+camera; and a sphere drawn through the real shader is compared pixel for pixel
+with the analytic sphere test, far away, two radii away, off-axis, with its
+center in front of the near clip plane, from inside, beside and behind it.
 

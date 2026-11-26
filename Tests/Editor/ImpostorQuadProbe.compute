@@ -1,0 +1,27 @@
+// Molecular Viewer — GPU probe for the impostor quad sizing (ImpostorQuadBoundsTests).
+// Evaluates the very function the atom shaders call, so what is tested is the shipped
+// HLSL and not a C# transcript of it.
+
+#pragma kernel QuadCorners
+
+#include "Packages/com.cybermaestro.moleculeviewer/Runtime/Shaders/AtomImpostorQuad.hlsl"
+
+// three float4 per configuration: center.xyz, radius | depth, reach.x, reach.y, unused
+StructuredBuffer<float4> _Configs;
+// two float4 per configuration: xy of corners (-1,-1), (1,-1) then (-1,1), (1,1)
+RWStructuredBuffer<float4> _Corners;
+
+[numthreads(64, 1, 1)]
+void QuadCorners(uint3 id : SV_DispatchThreadID)
+{
+    float4 head = _Configs[id.x * 3];
+    float4 tail = _Configs[id.x * 3 + 1];
+    float3 c = head.xyz;
+    float r = head.w, n = tail.x;
+    float2 reach = tail.yz;
+
+    _Corners[id.x * 2] = float4(ImpostorQuadCorner(c, r, n, reach, float2(-1.0, -1.0)).xy,
+                                ImpostorQuadCorner(c, r, n, reach, float2(1.0, -1.0)).xy);
+    _Corners[id.x * 2 + 1] = float4(ImpostorQuadCorner(c, r, n, reach, float2(-1.0, 1.0)).xy,
+                                    ImpostorQuadCorner(c, r, n, reach, float2(1.0, 1.0)).xy);
+}

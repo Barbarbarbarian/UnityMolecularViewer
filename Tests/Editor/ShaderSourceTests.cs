@@ -1,6 +1,7 @@
-// Molecular Viewer — source-level contract for the package shaders. HLSL vertex
-// transforms cannot run in EditMode tests, so the rule that bit us is checked on
-// the source text instead.
+// Molecular Viewer — source-level contract for the package shaders. The rules
+// checked here are about how the source is written, so they are asserted on the
+// source text (what the shaders actually draw is covered on the GPU by
+// ImpostorSilhouetteTests).
 
 using System.Collections.Generic;
 using System.IO;
