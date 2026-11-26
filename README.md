@@ -96,10 +96,9 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
   uniform, plus `_RadiusScale` so atom radii grow with the scale). Uniform scaling
   maps exactly; under non-uniform scaling the atoms stay spheres whose radius
   follows the volume-equivalent scale.
-- *Auto Fit Camera* frames this viewer together with every other viewer that also
-  has it enabled, wherever they sit in the scene. Turn it off on all but one to
-  frame a single viewer — and off entirely to keep a hand-placed camera, since
-  every load or script reload re-fits.
+- *Frame Structure* button (controller Inspector): frames this viewer together
+  with every other loaded viewer in the scene. Framing is manual by design —
+  loading and rebuilds never move the camera.
 - Names come from the PDB COMPND records ("ATP SYNTHASE SUBUNIT ALPHA, …" →
   `alpha_A`); chains without a COMPND name fall back to `chain_X`.
 - The molecular surface is a single fused mesh — it renders in Surface mode but

@@ -37,7 +37,6 @@ namespace MolecularViewer
         public MoleculeRenderer.ColorMode colorMode = MoleculeRenderer.ColorMode.Element;
         [Tooltip("Å → scene units factor (0.1 = nm scale)")]
         public float scale = 0.1f;
-        public bool autoFitCameraOnLoad = true;
 
         [Header("Focus Transparency")]
         [Tooltip("Comma-separated chain ids kept opaque (e.g. \"G\" = ATP synthase rotor). Empty = all opaque.")]
@@ -225,24 +224,26 @@ namespace MolecularViewer
             }
 
             SyncSettings(force: true);
-            if (autoFitCameraOnLoad)
-                FitCameraOnLoad(renderer);
 #if UNITY_EDITOR
             if (!Application.isPlaying)
                 UnityEditor.SceneView.RepaintAll(); // show the molecule in the Scene view immediately
 #endif
         }
 
-        /// <summary>Camera auto-fit on load: frame this viewer together with every other active
-        /// viewer that also auto-fits (see <see cref="MoleculeRenderer.AutoFitBounds"/>) — with
-        /// several viewers in a scene the framing is then the same whichever one loads last.</summary>
-        void FitCameraOnLoad(MoleculeRenderer renderer)
+        /// <summary>Frame the structure for the camera (Inspector "Frame Structure" button):
+        /// this viewer together with every other loaded viewer in the scene
+        /// (see <see cref="MoleculeRenderer.AutoFitBounds"/>). Runs only on explicit call —
+        /// loading and rebuilds never touch the camera.</summary>
+        public void FitCameraNow(MoleculeRenderer renderer = null)
         {
+            renderer = renderer ?? Renderer;
+            var cam = Camera.main;
+            if (cam == null || renderer == null) return;
             var peers = new List<MoleculeRenderer>();
             foreach (var other in FindObjectsOfType<MoleculeViewerController>())
-                if (other != this && other.autoFitCameraOnLoad && other.Renderer != null)
+                if (other != this && other.Renderer != null)
                     peers.Add(other.Renderer);
-            MoleculeRenderer.FitCameraTo(Camera.main, MoleculeRenderer.AutoFitBounds(renderer.WorldBounds, peers));
+            MoleculeRenderer.FitCameraTo(cam, MoleculeRenderer.AutoFitBounds(renderer.WorldBounds, peers));
         }
 
         void ApplyTrajectoryFrame(int frame)

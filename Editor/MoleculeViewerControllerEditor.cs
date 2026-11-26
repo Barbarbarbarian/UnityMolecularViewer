@@ -17,6 +17,17 @@ namespace MolecularViewer.EditorCode
 
             var ctrl = (MoleculeViewerController)target;
             GUILayout.Space(6);
+            EditorGUILayout.LabelField("Framing", EditorStyles.boldLabel);
+            if (GUILayout.Button("Frame Structure"))
+                ctrl.FitCameraNow();
+            if (GUILayout.Button("Submit Atom Draws (background capture prep)"))
+            {
+                ctrl.Renderer?.UpdateRender();
+                Debug.Log("[MolecularViewer] Atom draws submitted — an unfocused editor renders only "
+                          + "already-submitted draws, so capture screenshots right after this.");
+            }
+
+            GUILayout.Space(6);
             EditorGUILayout.LabelField("Sequence Hand-off", EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(ctrl.pdbFileName)))
             {
