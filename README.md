@@ -166,6 +166,25 @@ viewer.SasaAO = true;          // burial AO (Shrake-Rupley, probe 1.4 Å by defa
 // per frame: viewer.UpdateRender();
 ```
 
+## Data licenses
+
+- **PDB entries** (`6J5J` in the samples, `1CRN` in the test fixtures):
+  archive data files are released under the **CC0 1.0 Universal**
+  public-domain dedication — free to redistribute, no conditions; crediting
+  the depositors is encouraged. 6J5J: Gu, J., et al. *Science* **364**, 1068
+  (2019), doi:10.1126/science.aaw4852. 1CRN: Teeter, M. M. *PNAS* **81**,
+  6014 (1984).
+- **AlphaFold model** (test fixture `AF-P01308-F1-model_v6.cif`): the
+  unmodified predicted model for UniProt P01308 from the AlphaFold Protein
+  Structure Database, used under the **Creative Commons Attribution 4.0
+  International (CC BY 4.0)** license. AlphaFold DB: Varadi, M., et al.
+  *AlphaFold Protein Structure Database in 2024.* Nucleic Acids Research
+  **52**, D368 (2024), doi:10.1093/nar/gkad1011.
+- **MDAnalysis test data** (`cobrotoxin.pdb`, `cobrotoxin.xtc` — in the
+  samples and the test fixtures): redistributed unmodified from the
+  MDAnalysis test suite under the **GNU Lesser General Public License,
+  version 2.1 or later**; these files keep that license.
+
 ## Tests
 
 49 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure

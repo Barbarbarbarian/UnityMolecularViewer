@@ -15,11 +15,20 @@ from Unity's importer by design (the trailing `~`); copy what you need.
    transparency (*Opaque Chains* = `G` keeps the γ rotor opaque), SSAO +
    SASA burial AO, per-subunit overrides.
 
-## Data provenance
+## Data provenance and licenses
 
-- `6J5J.pdb` / `6J5J.cif` — bovine ATP synthase (Gu, Zhou et al. 2019),
-  downloaded from RCSB; waters stripped on load (keep-hydrogens off).
+- `6J5J.pdb` / `6J5J.cif` — the mammalian (porcine, *Sus scrofa*) E-state
+  ATP synthase by cryo-EM, straight from the RCSB PDB; waters stripped on
+  load (keep-hydrogens off). PDB archive data files are released under the
+  **CC0 1.0 Universal** public-domain dedication — free to redistribute, no
+  conditions; crediting the depositors is encouraged: Gu, J., Zhang, L.,
+  Zong, S., Guo, R., et al. *Cryo-EM structure of the mammalian ATP synthase
+  tetramer bound with inhibitory protein IF1.* Science **364**, 1068 (2019),
+  doi:10.1126/science.aaw4852.
 - `cobrotoxin.pdb` + `cobrotoxin.xtc` — cobrotoxin structure with a short
-  MD trajectory for playback testing (GROMACS XTC, bit-exact decode).
+  MD trajectory for playback testing (GROMACS XTC, bit-exact decode). Both
+  are redistributed unmodified from the MDAnalysis test suite and keep its
+  license (GNU LGPL v2.1 or later); see *Data licenses* in the package
+  README.
 
 Text formats, ~9 MB total; no LFS needed.
