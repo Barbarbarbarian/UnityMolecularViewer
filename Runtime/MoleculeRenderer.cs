@@ -93,6 +93,7 @@ namespace MolecularViewer
         readonly Dictionary<char, HashSet<int>> _highlightResidues = new Dictionary<char, HashSet<int>>();
         readonly Dictionary<char, Color> _highlightTints = new Dictionary<char, Color>();
         float _highlightDim = 0.35f;
+        bool _atomShadows = true;
 
         public bool IsLoaded { get; private set; }
         public PdbStructure Structure => _pdb;
@@ -132,6 +133,16 @@ namespace MolecularViewer
         {
             get => _sasaStrength;
             set { _sasaStrength = Mathf.Clamp01(value); ApplyColors(); }
+        }
+
+        /// <summary>Whether solid atoms cast shadows — onto each other and onto whatever
+        /// lies behind them — for the lights that cast in the scene. Off saves the shadow
+        /// pass for large structures on weak GPUs. Faded chains never cast (a shell that
+        /// shaded the payload it reveals would defeat it); all atoms keep receiving.</summary>
+        public bool AtomShadows
+        {
+            get => _atomShadows;
+            set => _atomShadows = value;
         }
 
         /// <summary>Water probe radius (Å) for the accessibility bake. 1.4 ≈ water, the
@@ -322,8 +333,6 @@ namespace MolecularViewer
             _surfaceObject.hideFlags = HideFlags.DontSave;
             _surfaceObject.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = _surfaceObject.AddComponent<MeshRenderer>();
-            // atomic-scale bumps + directional shadow maps = shadow acne; AO carries the depth cueing instead
-            renderer.receiveShadows = false;
             var material = CreateMaterial(_surfaceAlpha < 0.999f ? SurfaceTransparentShaderName : SurfaceShaderName);
             material.SetFloat("_Alpha", _surfaceAlpha);
             renderer.sharedMaterial = material;
@@ -558,11 +567,11 @@ namespace MolecularViewer
         }
 
         /// <summary>Submit this frame's draws (play mode, called from Update). Opaque
-        /// subunits render first in the geometry queue (depth-written, SSAO-visible);
-        /// faded subunits render afterwards in the transparent queue, far-to-near, and
-        /// depth-test against the solid payload — no per-atom CPU sorting needed.
-        /// Subunits whose GameObject is inactive (or whose effective mode is Cartoon)
-        /// submit no atoms.</summary>
+        /// subunits render first in the geometry queue (depth-written, SSAO-visible) and
+        /// cast shadows; faded subunits render afterwards in the transparent queue, far to
+        /// near, depth-test against the solid payload and cast nothing — no per-atom CPU
+        /// sorting needed. Subunits whose GameObject is inactive (or whose effective mode is
+        /// Cartoon) submit no atoms.</summary>
         public void UpdateRender()
         {
             if (!IsLoaded) return;
@@ -576,7 +585,7 @@ namespace MolecularViewer
                 if (sub.Atoms == null || sub.Transparent) continue;
                 if (!sub.GameObject.activeInHierarchy) continue;
                 if (sub.EffectiveMode(_mode) != RenderMode.Spacefill) continue;
-                RenderSubunit(sub, _impostorOpaque);
+                RenderSubunit(sub, _impostorOpaque, _atomShadows);
             }
 
             _transparentScratch.Clear();
@@ -644,11 +653,11 @@ namespace MolecularViewer
 
         static float AtomRadiusScale(Subunit sub) => AtomRadiusScale(sub.GameObject.transform.lossyScale);
 
-        void RenderSubunit(Subunit sub, Material material)
+        void RenderSubunit(Subunit sub, Material material, bool castShadows = false)
         {
             if (material == null || !sub.Atoms.HasData) return;
             var objectToWorld = AtomObjectToWorld(sub);
-            sub.Atoms.Render(material, objectToWorld, TransformBounds(sub.LocalBounds, objectToWorld), AtomRadiusScale(sub));
+            sub.Atoms.Render(material, objectToWorld, TransformBounds(sub.LocalBounds, objectToWorld), AtomRadiusScale(sub), castShadows);
         }
 
         static Bounds TransformBounds(Bounds b, Matrix4x4 m)

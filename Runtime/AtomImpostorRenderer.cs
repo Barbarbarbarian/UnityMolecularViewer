@@ -54,11 +54,18 @@ namespace MolecularViewer
         }
 
         /// <summary>Submit one draw. <paramref name="material"/> selects the opaque or
-        /// transparent impostor variant; buffers and the subunit transform travel in
-        /// the property block. <paramref name="radiusScale"/> scales every atom's radius
+        /// transparent impostor variant; buffers and the subunit transform travel in the
+        /// property block. <paramref name="radiusScale"/> scales every atom's radius
         /// with the subunit's GameObject scale — radii live in the vertex data, outside
-        /// the matrix (<see cref="MoleculeRenderer.AtomRadiusScale(Vector3)"/>).</summary>
-        public void Render(Material material, Matrix4x4 objectToWorld, Bounds worldBounds, float radiusScale)
+        /// the matrix (<see cref="MoleculeRenderer.AtomRadiusScale(Vector3)"/>).
+        /// <paramref name="castShadows"/> lets the same batch render into the shadow maps
+        /// of the lights that cast (the opaque shader's ShadowCaster pass); the batch's
+        /// world bounds cull it per cascade, and the light-facing quad, the ray-cast depth
+        /// and the bias all come from the shader. Shadows are read either way — that is
+        /// a keyword the scene's lights turn on, not a per-draw flag.
+        /// <paramref name="layer"/> is the layer the atoms count as, for camera culling
+        /// masks and light culling masks — the default is the Default layer.</summary>
+        public void Render(Material material, Matrix4x4 objectToWorld, Bounds worldBounds, float radiusScale, bool castShadows = false, int layer = 0)
         {
             if (material == null || !HasData) return;
             _mpb.SetBuffer("_AtomPosRadius", _posRadius);
@@ -69,8 +76,9 @@ namespace MolecularViewer
             {
                 worldBounds = worldBounds,
                 matProps = _mpb,
-                shadowCastingMode = ShadowCastingMode.Off,
-                receiveShadows = false
+                layer = layer,
+                shadowCastingMode = castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off,
+                receiveShadows = true
             };
             // 6 vertices per atom: the impostor quad is expanded as 2 non-shared-edge
             // triangles (kCorners[6]); submitting only *2 leaves 2/3 of the atoms

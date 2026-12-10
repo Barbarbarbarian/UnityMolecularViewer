@@ -41,7 +41,8 @@ namespace MolecularViewer
         [Header("Focus Transparency")]
         [Tooltip("Comma-separated chain ids kept opaque (e.g. \"G\" = ATP synthase rotor). Empty = all opaque.")]
         public string opaqueChains = "";
-        [Tooltip("Alpha applied to every chain NOT listed in Opaque Chains")]
+        [Tooltip("Alpha applied to every chain NOT listed in Opaque Chains. Anything below 1 also takes the faded "
+                 + "parts off the opaque path: they stop casting shadows (ribbons and atoms alike) and SSAO skips them.")]
         [Range(0.05f, 1f)] public float shellAlpha = 1f;
 
         [Header("Surface (pre-built via Tools > Molecular Viewer > Generate Surface Asset)")]
@@ -74,6 +75,13 @@ namespace MolecularViewer
         [Tooltip("SASA: how strongly fully-buried atoms — and the surface vertices nearest to them — darken "
                  + "(recolors instantly, no rebake)")]
         [Range(0f, 1f)] public float sasaStrength = 0.35f;
+
+        [Header("Shadows (the lights that cast)")]
+        [Tooltip("Solid atoms cast shadows — onto each other and whatever lies behind them — for every light "
+                 + "that casts. Off saves the shadow pass for large structures on weak GPUs. Atoms keep "
+                 + "receiving shadows either way; faded chains never cast (a shell that shaded the payload "
+                 + "it reveals would defeat it).")]
+        public bool atomShadows = true;
 
         [Tooltip("Per-subunit display overrides (chain id → mode/alpha). Populated from " +
                  "the SubunitDisplay components on the generated subunit nodes; persisted here.")]
@@ -311,6 +319,7 @@ namespace MolecularViewer
 
             if (r.Mode != renderMode) r.Mode = renderMode;
             if (r.Coloring != colorMode) r.Coloring = colorMode;
+            if (r.AtomShadows != atomShadows) r.AtomShadows = atomShadows;
             if (!Mathf.Approximately(r.SurfaceAlpha, surfaceAlpha)) r.SurfaceAlpha = surfaceAlpha;
             SyncAOSettings(r, force);
             if (force || _lastOpaqueChains != opaqueChains || !Mathf.Approximately(_lastShellAlpha, shellAlpha))

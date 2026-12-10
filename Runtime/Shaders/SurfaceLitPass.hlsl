@@ -1,8 +1,10 @@
 // Molecular Viewer — shared core for the vertex-colored molecular surface.
 // Base color comes from mesh vertex colors (per-vertex nearest-atom
 // element/chain color baked by MolecularSurfaceBuilder), lit with the scene's
-// lights — the key light plus every additional per-pixel light — over SH
-// ambient, and participates in SSAO via the standard depth.
+// lights — the key light plus every additional per-pixel light, each with its
+// realtime shadow when it casts — over SH ambient, and participates in SSAO
+// via the standard depth. The opaque surface also casts: SurfaceShadowVert /
+// SurfaceShadowFrag are its shadow caster.
 
 #ifndef MOLECULARVIEWER_SURFACE_LIT_INCLUDED
 #define MOLECULARVIEWER_SURFACE_LIT_INCLUDED
@@ -81,19 +83,29 @@ float4 SurfaceShade(Varyings i)
     // attenuation — hits at full Lambert contrast.
     // A plain loop rather than URP's LIGHT_LOOP_BEGIN: that macro needs an `inputData`
     // struct in scope under Forward+. There GetAdditionalLightsCount() is 0 and nothing runs.
+    //
+    // Shadows ride on the direct light only, realtime maps exactly as Lit samples them —
+    // cascades, soft filtering and the fade at the shadow distance — with a shadow mask
+    // of one and empty probe channels for "nothing baked": the surface takes no lightmaps.
+    const half4 kNoBakedShadow = half4(1.0, 1.0, 1.0, 1.0), kNoProbeChannels = half4(0.0, 0.0, 0.0, 0.0);
     Light mainLight = GetMainLight();
+    mainLight.shadowAttenuation = MainLightShadow(TransformWorldToShadowCoord(i.posWS), i.posWS,
+                                                  kNoBakedShadow, kNoProbeChannels);
     float3 lightDir = normalize(mainLight.direction);
     float diffuse = saturate(dot(nWS, lightDir)) * 0.9 + 0.1;
     float3 direct = SurfaceLit(i.color.rgb, nWS, viewWS, lightDir,
-                               mainLight.color * mainLight.distanceAttenuation, diffuse);
+                               mainLight.color * (mainLight.distanceAttenuation * mainLight.shadowAttenuation), diffuse);
 
     int lightCount = GetAdditionalLightsCount();
     for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex)
     {
-        Light light = GetAdditionalPerObjectLight(GetPerObjectLightIndex(lightIndex), i.posWS);
+        int perObjectLightIndex = GetPerObjectLightIndex(lightIndex);
+        Light light = GetAdditionalPerObjectLight(perObjectLightIndex, i.posWS);
+        light.shadowAttenuation = AdditionalLightShadow(perObjectLightIndex, i.posWS, light.direction,
+                                                        kNoBakedShadow, kNoProbeChannels);
         float ndl = saturate(dot(nWS, light.direction));
         direct += SurfaceLit(i.color.rgb, nWS, viewWS, light.direction,
-                             light.color * light.distanceAttenuation, ndl);
+                             light.color * (light.distanceAttenuation * light.shadowAttenuation), ndl);
     }
     direct += i.color.rgb * rim;
 
@@ -106,6 +118,43 @@ float4 SurfaceShade(Varyings i)
     giTerm *= ao.indirectAmbientOcclusion;
 
     return float4(giTerm + direct, _Alpha);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shadow caster. View space is the light's here: URP binds the light's own matrices per
+// shadow slice (ShadowUtils.RenderShadowSlice) and tells the pass where the light is
+// (_LightDirection, _LightPosition). Each vertex goes where the light sees it, pushed
+// along its normal by the light's normal bias the way URP's own casters are.
+
+float3 _LightDirection; // direction from the scene towards the light (directional lights)
+float3 _LightPosition;  // world position of a spot or point light
+
+struct ShadowVaryings
+{
+    float4 positionCS : SV_POSITION;
+};
+
+ShadowVaryings SurfaceShadowVert(Attributes input)
+{
+    ShadowVaryings o;
+    float3 posWS = mul(GetObjectToWorldMatrix(), float4(input.positionOS.xyz, 1.0)).xyz;
+    float3 normalWS = normalize(mul((float3x3)GetObjectToWorldMatrix(), input.normalOS));
+    float3 lightDirWS = _LightDirection;
+#ifdef _CASTING_PUNCTUAL_LIGHT_SHADOW
+    lightDirWS = normalize(_LightPosition - posWS);
+#endif
+    float4 positionCS = mul(UNITY_MATRIX_VP, float4(ApplyShadowBias(posWS, normalWS, lightDirWS), 1.0));
+#if UNITY_REVERSED_Z
+    positionCS.z = min(positionCS.z, UNITY_NEAR_CLIP_VALUE);
+#else
+    positionCS.z = max(positionCS.z, UNITY_NEAR_CLIP_VALUE);
+#endif
+    o.positionCS = positionCS;
+    return o;
+}
+
+void SurfaceShadowFrag(ShadowVaryings i)
+{
 }
 
 #endif // MOLECULARVIEWER_SURFACE_LIT_INCLUDED

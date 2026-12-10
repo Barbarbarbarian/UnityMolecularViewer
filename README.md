@@ -1,14 +1,15 @@
 # Molecular Viewer (com.cybermaestro.moleculeviewer)
 
 <p align="center">
-  <img src="Documentation~/hero.png" alt="ATP synthase in the three representations side by side: molecular surface, cartoon and space-fill" width="100%">
+  <img src="Documentation~/hero.png" alt="ATP synthase in the three representations side by side — molecular surface, cartoon and space-fill — each casting a shadow onto the ground" width="100%">
 </p>
 
 Real-time PDB molecular structure rendering for Unity (URP), built for large
 structures (tested with 38k-atom cryo-EM ATP synthase) with fully batched
 drawing: **1-3 draw calls for the whole molecule**. Above: one structure in all
 three representations — molecular surface, cartoon and space-fill — lit by a
-single set of scene lights (*Scene lighting*, below).
+single set of scene lights (*Scene lighting*, below), every representation
+casting and receiving shadows.
 
 ## Features
 
@@ -29,12 +30,13 @@ single set of scene lights (*Scene lighting*, below).
 - **Cartoon** — secondary-structure ribbons: Catmull-Rom spline through the CA
   trace, helix ribbon / sheet arrow (C-terminal taper) / coil tube profiles
   oriented by the carbonyl-O peptide-plane direction. One static mesh per chain,
-  stock URP Lit (shadows included).
+  stock URP Lit (shadows included while opaque — see *Shadows*).
 - **Molecular surface** — metaball-style fused surface (gaussian density field →
   Surface Nets → component filter → Laplacian smoothing), **vertex colors from
   the dominant atom** (CPK element or chain palette). Editor-time generation via
   **Tools > Molecular Viewer > Generate Surface Asset** (async, cached as a Mesh
-  asset; 38k atoms ≈ 4 s at 1.0 Å cell). Rendered with `MolecularViewer/SurfaceLit`.
+  asset; 38k atoms ≈ 4 s at 1.0 Å cell). Rendered with `MolecularViewer/SurfaceLit`,
+  which casts and receives shadows like any Lit mesh.
 - **Focus transparency** — per-chain alpha: chains named in the controller's
   *Opaque Chains* stay solid, the rest fade — e.g. fade the ATP synthase shell
   (alpha/beta) to reveal the γ rotor shaft. Atoms are split into opaque and
@@ -64,9 +66,14 @@ single set of scene lights (*Scene lighting*, below).
   one. Light the viewer once and surface, ribbons and atoms agree; the hero image
   is a warm key, a cool fill and a back rim over a deep-green gradient skybox,
   plus a scene post-processing volume (ACES tonemapping, a touch of bloom, a
-  faint vignette). Not taken: cast or received shadows on atoms and the surface, light cookies,
-  reflection probes; on the Forward+ rendering path only the key light reaches
-  atoms and surface.
+  faint vignette). Not taken: light cookies, reflection probes; on the Forward+
+  rendering path only the key light reaches atoms and surface.
+- **Shadows** — space-fill atoms and the molecular surface cast them and receive
+  them (*Shadows*, below): the key light's shadows fall on them from whatever
+  casts — ribbons, scene geometry, one another, the atoms themselves — and they
+  cast onto one another and onto whatever lies behind them. The controller's
+  *Atom Shadows* switch turns the atoms' casting off (receiving stays) for large
+  structures on weak GPUs.
 - **Color modes** — element CPK colors or per-chain palette; recoloring re-uploads
   a buffer, no geometry rebuild.
 - **MD trajectory playback** — GROMACS **XTC** files (bit-exact port of
@@ -136,9 +143,28 @@ MoleculeViewer          ← controller (+ optional SubunitSpin)
 - mmCIF notes: chain identity uses `auth_asym_id` (matches legacy PDB chains);
   subunit names come from `_entity.pdbx_description` (loop **or** key-value form);
   only the first `pdbx_PDB_model_num` of NMR ensembles is loaded.
-- Atom impostors cast no shadows and receive none (convention in molecular
-  viewers); cartoon meshes do both; the surface mesh neither casts nor receives
-  (shadow acne at atomic-scale bumps — AO carries the depth cueing).
+- **Shadows.** Space-fill atoms receive the key light's cascaded shadows and,
+  while solid, cast them: the opaque shader has a `ShadowCaster` pass that
+  writes the ray-cast sphere depth into the shadow maps. The lookup on the atoms
+  is sphere-aware — each fetch is compared against the nearer to the light of
+  the lit point's own depth and the sphere's own wall among the texels the
+  fetch covers — so an atom never shades itself (a shadow texel is wide next to
+  an atom's curvature, and the usual bias does not cover it) while everything
+  standing in front of the lit point still counts; where the sphere's wall is
+  nowhere nearer than the lit point this is URP's own lookup. The molecular
+  surface casts and receives the way Lit does — a `ShadowCaster` pass and URP's
+  own lookup — and the light's usual bias is enough for it: on the 6J5J surface,
+  checked pixel by pixel against ray casts under three light directions (one
+  of them raking across it), of 148,000 lit pixels whose way to the light is
+  clear one kept less than 97% of its light with the shadows on. Caveats:
+  the additional shadow-casting light and, on atoms, the screen-space shadow
+  path (Forward+) use URP's plain lookup, under which an atom may shade itself a
+  little; faded chains (Shell Alpha below 1) receive but never cast — the atoms
+  by design, the ribbons because Shell Alpha below 1 puts their material on
+  URP's transparent path, and transparent-path objects are left out of the
+  shadow maps (0.957 is enough to lose every ribbon shadow); a faded surface
+  (Surface Alpha below 1) is on that path too — it receives, and casts nothing;
+  cartoon meshes cast and receive while opaque.
 - For **builds**, add the Molecular Viewer shaders to *Project Settings >
   Graphics > Always Included Shaders* (Shader.Find at runtime).
 - Cartoon uses polymer backbone (CA/O) only; ligand atoms (HETATM) appear in
@@ -163,6 +189,7 @@ viewer.SetSurfaceMesh(prebuiltMesh);
 viewer.SetChainFocus("G", shellAlpha: 0.25f);   // fade everything but chain G
 viewer.Coloring = MoleculeRenderer.ColorMode.Chain;
 viewer.SasaAO = true;          // burial AO (Shrake-Rupley, probe 1.4 Å by default)
+viewer.AtomShadows = false;    // solid atoms stop casting; they keep receiving
 // per frame: viewer.UpdateRender();
 ```
 
@@ -187,7 +214,7 @@ viewer.SasaAO = true;          // burial AO (Shrake-Rupley, probe 1.4 Å by defa
 
 ## Tests
 
-49 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
+63 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
 mapping, element fallback, centering/scaling), mmCIF parsing (synthetic,
 real 1CRN/AlphaFold fixtures, **6J5J.cif ↔ 6J5J.pdb cross-validation**,
 loader auto-detection), **XTC trajectory decoding** (real cobrotoxin fixture:
@@ -196,12 +223,26 @@ mapping), cartoon mesh validity, chain alphas, SASA burial AO (accessibility
 factors, surface burial), subunit hierarchy (names, root transform, radii and
 bounds under scale, manual framing), chain FASTA export and residue
 highlighting, surface building (mesh validity, finiteness, **winding
-consistency on a convex blob**, color smoothing), and the **atom impostor
+consistency on a convex blob**, color smoothing), the **atom impostor
 geometry on the GPU** (skipped without a graphics device): the quad-sizing
 function runs in a compute kernel and must match a brute-force reference both
 ways — never smaller than the visible silhouette, never larger than it beyond
 documented slack — over structured and 200 randomized placements around the
-camera; and a sphere drawn through the real shader is compared pixel for pixel
+camera; a sphere drawn through the real shader is compared pixel for pixel
 with the analytic sphere test, far away, two radii away, off-axis, with its
-center in front of the near clip plane, from inside, beside and behind it.
+center in front of the near clip plane, from inside, beside and behind it;
+under an orthographic camera it covers exactly its disc; and where two atoms
+overlap the nearer surface is the one drawn. **Atom shadows on the GPU**: the
+shadow caster's depth is checked against an analytic reference under a
+directional and a punctual light, bias included; and through a real URP camera,
+next to Lit geometry and a light that casts, atoms must cast onto other
+objects, receive from them, shade each other across cascade borders, never
+shade themselves (hard shadows and every soft filter width, down to atoms a
+few texels wide), and leave a lit surface untouched by a neighbour that stands
+behind it. **Surface shadows on the GPU**: the surface must cast onto other
+objects, receive from them (the opaque and the transparent shader), never
+shade a lone sphere (hard shadows and every soft filter width), and on a
+built bumpy surface — every lit pixel's way to the light ray-cast against the
+mesh — shade itself only where something stands in front, losing no light
+elsewhere.
 
