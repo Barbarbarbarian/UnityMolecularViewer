@@ -193,6 +193,14 @@ viewer.AtomShadows = false;    // solid atoms stop casting; they keep receiving
 // per frame: viewer.UpdateRender();
 ```
 
+## Tooling
+
+Developed with [UnityUse](https://github.com/Barbarbarbarian/UnityUse): AI
+agents drive a live Unity Editor end to end — building scenes, compiling,
+running tests and verifying rendered output through the UCMD/USL scripting
+languages and a CLI/MCP tool belt. Every rendered image in this README came
+out of that loop.
+
 ## Licenses
 
 The code is released under the **MIT** license (see `LICENSE`); the sample and
@@ -214,38 +222,3 @@ test data keeps its own:
   samples and the test fixtures): redistributed unmodified from the
   MDAnalysis test suite under the **GNU Lesser General Public License,
   version 2.1 or later**; these files keep that license.
-
-## Tests
-
-63 EditMode tests: legacy PDB parsing (fixed-column, secondary-structure
-mapping, element fallback, centering/scaling), mmCIF parsing (synthetic,
-real 1CRN/AlphaFold fixtures, **6J5J.cif ↔ 6J5J.pdb cross-validation**,
-loader auto-detection), **XTC trajectory decoding** (real cobrotoxin fixture:
-all frames decode, atoms move between frames, topology↔trajectory serial
-mapping), cartoon mesh validity, chain alphas, SASA burial AO (accessibility
-factors, surface burial), subunit hierarchy (names, root transform, radii and
-bounds under scale, manual framing), chain FASTA export and residue
-highlighting, surface building (mesh validity, finiteness, **winding
-consistency on a convex blob**, color smoothing), the **atom impostor
-geometry on the GPU** (skipped without a graphics device): the quad-sizing
-function runs in a compute kernel and must match a brute-force reference both
-ways — never smaller than the visible silhouette, never larger than it beyond
-documented slack — over structured and 200 randomized placements around the
-camera; a sphere drawn through the real shader is compared pixel for pixel
-with the analytic sphere test, far away, two radii away, off-axis, with its
-center in front of the near clip plane, from inside, beside and behind it;
-under an orthographic camera it covers exactly its disc; and where two atoms
-overlap the nearer surface is the one drawn. **Atom shadows on the GPU**: the
-shadow caster's depth is checked against an analytic reference under a
-directional and a punctual light, bias included; and through a real URP camera,
-next to Lit geometry and a light that casts, atoms must cast onto other
-objects, receive from them, shade each other across cascade borders, never
-shade themselves (hard shadows and every soft filter width, down to atoms a
-few texels wide), and leave a lit surface untouched by a neighbour that stands
-behind it. **Surface shadows on the GPU**: the surface must cast onto other
-objects, receive from them (the opaque and the transparent shader), never
-shade a lone sphere (hard shadows and every soft filter width), and on a
-built bumpy surface — every lit pixel's way to the light ray-cast against the
-mesh — shade itself only where something stands in front, losing no light
-elsewhere.
-
