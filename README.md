@@ -193,7 +193,10 @@ viewer.AtomShadows = false;    // solid atoms stop casting; they keep receiving
 // per frame: viewer.UpdateRender();
 ```
 
-## Data licenses
+## Licenses
+
+The code is released under the **MIT** license (see `LICENSE`); the sample and
+test data keeps its own:
 
 - **PDB entries** (`6J5J` in the samples, `1CRN` in the test fixtures):
   archive data files are released under the **CC0 1.0 Universal**
